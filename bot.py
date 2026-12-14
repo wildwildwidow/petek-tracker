@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import json
 import os
 import random
 import sqlite3
@@ -27,7 +28,11 @@ API_URL = f"https://api.deadlock-api.com/v1/players/{ACCOUNT_ID}/match-history"
 POLL_SECONDS = max(360, int(os.getenv("POLL_SECONDS", "420")))
 TIMEZONE_NAME = os.getenv("TIMEZONE", "Europe/Moscow").strip() or "UTC"
 DB_PATH = os.getenv("DATABASE_PATH", "petek_tracker.sqlite3").strip()
-STICKER_IDS = [s.strip() for s in os.getenv("STICKER_FILE_IDS", "").split(",") if s.strip()]
+LIVE_POLL_SECONDS = max(15, int(os.getenv("LIVE_POLL_SECONDS", "25")))
+LIVE_QUERY_TABLE = os.getenv("LIVE_QUERY_TABLE", "player_controller").strip() or "player_controller"
+DEADLOCK_API_KEY = os.getenv("DEADLOCK_API_KEY", "").strip()
+ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
+LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 
 try:
     LOCAL_TZ = ZoneInfo(TIMEZONE_NAME)
@@ -219,11 +224,6 @@ async def send_match(bot, chat_id, match):
     if not message:
         return
     await bot.send_message(chat_id=chat_id, text=message)
-    if STICKER_IDS:
-        try:
-            await bot.send_sticker(chat_id=chat_id, sticker=random.choice(STICKER_IDS))
-        except Exception:
-            log.exception("Не удалось отправить стикер; проверь STICKER_FILE_IDS")
 
 
 def day_summary(day):
@@ -256,6 +256,285 @@ def format_wr(day, wins, losses, total, wr):
         f"{roast_for_wr(total, wr)}\n"
         f"🕒 Часовой пояс: {TIMEZONE_NAME}"
     )
+
+
+def steam_id_matches(value):
+    """Live demo streams may expose SteamID64 or Steam account/ID3."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return False
+    if number == int(ACCOUNT_ID):
+        return True
+    # SteamID64 individual-account base.
+    return number == 76561197960265728 + int(ACCOUNT_ID)
+
+
+def active_matches_from_payload(payload):
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("matches", "results", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+async def find_petek_active_match(client):
+    response = await client.get(ACTIVE_MATCHES_URL, timeout=20)
+    if response.status_code in (429, 503, 504):
+        retry_after = response.headers.get("Retry-After", "")
+        raise ApiTemporarilyUnavailable(
+            f"Deadlock active matches HTTP {response.status_code}; Retry-After={retry_after or 'не указан'}",
+            int(retry_after) if retry_after.isdigit() else None,
+        )
+    response.raise_for_status()
+    for match in active_matches_from_payload(response.json()):
+        players = match.get("players") or []
+        if any(steam_id_matches(player.get("account_id", player.get("steam_id"))) for player in players):
+            match_id = match.get("match_id")
+            if match_id:
+                return match
+    return None
+
+
+LIVE_ROASTS = {
+    "kill": [
+        "ПЕТЕК НАШЁЛ КНОПКУ АТАКИ. НЕ ТРОГАЙТЕ ЕГО — ОН В ПОТОКЕ 😂",
+        "УБИЙСТВО ЗАСЧИТАНО. ПЕТЕК, ЭТО ТОЧНО ТЫ?",
+        "ВОТ ЭТО ПОВОРОТ: ПЕТЕК НЕ ПРОСТО ПРИШЁЛ, А КОГО-ТО ЗАБРАЛ 💀",
+        "ВРАГ ОТПРАВЛЕН НА БАЗУ. ПЕТЕКУ ВЫДАТЬ МЕДАЛЬ И НЕ МЕШАТЬ.",
+        "КИЛЛ ЕСТЬ. СКРИНЬТЕ, ПОКА НЕ ПЕРЕДУМАЛ 😂",
+        "ПЕТЕК ПОПАЛ ПО ПРОТИВНИКУ. СЕГОДНЯ ИСТОРИЯ ПИШЕТСЯ САМА.",
+        "МИНУС ОДИН ВРАГ. ПЛЮС ОДИН ПОВОД НЕ ВЫХОДИТЬ ИЗ МАТЧА.",
+        "НЕОЖИДАННО ЭФФЕКТИВНО. КТО-ТО ПОДМЕНИЛ ПЕТЕКА?",
+    ],
+    "death": [
+        "ПЕТЕК ОПЯТЬ В ГОСТЯХ У ФОНТАНА. ПЕРЕДАВАЙ ПРИВЕТ 💀",
+        "СМЕРТЬ ЗАСЧИТАНА. КАРТА СТАЛА ЧУТЬ БОЛЕЕ ЗНАКОМОЙ.",
+        "ПЕТЕК, ЭТО БЫЛО ТАКТИЧЕСКОЕ ОТСТУПЛЕНИЕ? ОЧЕНЬ ТАКТИЧЕСКОЕ.",
+        "ЕЩЁ ОДНА ПОЕЗДКА НА РЕСПАУН. УЖЕ МОЖНО ОФОРМЛЯТЬ АБОНЕМЕНТ.",
+        "ПРОТИВНИКИ НАШЛИ ПЕТЕКА. ОН, КАК ВСЕГДА, НЕ СТАЛ СОПРОТИВЛЯТЬСЯ 😂",
+        "ПЕТЕК ПРОВЕРИЛ УРОН ЛИЦОМ. РЕЗУЛЬТАТ НЕУТЕШИТЕЛЬНЫЙ.",
+        "РЕСПАУН — САМАЯ ПОСЕЩАЕМАЯ ЛОКАЦИЯ ПЕТЕКА.",
+        "МИНУС ОДНА ЖИЗНЬ. ПЛЮС ОПЫТ. НАВЕРНОЕ.",
+    ],
+    "assist": [
+        "АССИСТ! ПЕТЕК СЕГОДНЯ РАБОТАЕТ В КОМАНДЕ. ЗАПОМНИМ ЭТОТ ДЕНЬ.",
+        "ПЕТЕК ПОМОГ. НЕ ОБЯЗАТЕЛЬНО ЛИЧНО, НО ПОМОГ 😂",
+        "ЕСТЬ АССИСТ — ЗНАЧИТ, ХОТЬ КТО-ТО В КОМАНДЕ ДОВОЛЕН.",
+        "КОМАНДНАЯ РАБОТА! ПЕТЕК ПОДКЛЮЧИЛСЯ К УСПЕХУ.",
+    ],
+    "progress": [
+        "ПРОМЕЖУТОЧНЫЙ ОТЧЁТ: ПЕТЕК ВСЁ ЕЩЁ В МАТЧЕ. СМЕЛОСТЬ ИЛИ ОТСУТСТВИЕ ПЛАНА?",
+        "СТАТИСТИКА ОБНОВЛЕНА. ПЕТЕК ПРОДОЛЖАЕТ ЭКСПЕРИМЕНТ НАД СОБОЙ.",
+        "ПЕТЕК НАБИРАЕТ РЕСУРСЫ. ГЛАВНОЕ — НЕ ПОТЕРЯТЬ ИХ ЗА ОДИН ВЫХОД ИЗ БАЗЫ.",
+        "В ИГРЕ ИДЁТ ПРОГРЕСС. ВОПРОС ТОЛЬКО — В ЧЬЮ ПОЛЬЗУ?",
+        "ОБНОВЛЕНИЕ С ПОЛЯ БОЯ: ПЕТЕК ЖИВ, ДАННЫЕ ИДУТ, НАДЕЖДА ОСТАЁТСЯ.",
+        "ПЕТЕК ФАРМИТ. МОЖЕТ, СЕГОДНЯ МЫ УВИДИМ ПОЛНУЮ СБОРКУ.",
+        "КОМАНДА ПОЛУЧИЛА НОВЫЕ ДАННЫЕ. ПЕТЕК ПОКА НЕ ПОТЕРЯН.",
+    ],
+    "rich": [
+        "КОШЕЛЁК ПЕТЕКА ПОТЯЖЕЛЕЛ. ТЕПЕРЬ БЫ ЕЩЁ И РЕШЕНИЯ ПОДОРОЖЕ.",
+        "NET WORTH РАСТЁТ. МОЖЕТ, ПОРА ПЕРЕСТАТЬ ДАРИТЬ ДЕНЬГИ ПРОТИВНИКАМ?",
+        "РЕСУРСЫ КОПЯТСЯ. НЕ ТРАТЬ ВСЁ НА ПЕРВУЮ ПОПАВШУЮСЯ ИКОНКУ, ПЕТЕК.",
+    ],
+    "damage": [
+        "УРОН ПО ГЕРОЯМ РАСТЁТ. ПЕТЕК ВСПОМНИЛ, ЧТО В DEADLOCK ЕСТЬ ПРОТИВНИКИ.",
+        "ЦИФРЫ УРОНА ОБНОВИЛИСЬ. НАКОНЕЦ-ТО НЕ ТОЛЬКО ПОЛУЧЕННЫЙ УРОН.",
+        "ПЕТЕК НАНОСИТ УРОН. СЕГОДНЯ МЫ НА ЭТОМ НЕ ЭКОНОМИМ.",
+    ],
+}
+
+
+def live_stat_line(stats, elapsed):
+    k = int(stats.get("kills", 0) or 0)
+    d = int(stats.get("deaths", 0) or 0)
+    a = int(stats.get("assists", 0) or 0)
+    nw = int(stats.get("net_worth", 0) or 0)
+    dmg = int(stats.get("hero_damage", 0) or 0)
+    return (
+        f"🎮 ПЕТЕК В МАТЧЕ — {elapsed // 60:02d}:{elapsed % 60:02d}\n"
+        f"📊 K/D/A: {k}/{d}/{a}\n"
+        f"💰 Net worth: {nw:,}\n"
+        f"⚔️ Урон по героям: {dmg:,}"
+    ).replace(",", " ")
+
+
+async def send_live_comment(bot, chat_id, kind, stats, elapsed):
+    template = random.choice(LIVE_ROASTS[kind])
+    text = f"{template}\n\n{live_stat_line(stats, elapsed)}"
+    await bot.send_message(chat_id=int(chat_id), text=text)
+
+
+async def watch_live_match(app, client, match):
+    chat_id = get_setting("group_chat_id")
+    if not chat_id:
+        return
+    match_id = int(match["match_id"])
+    players = match.get("players") or []
+    petek = next((p for p in players if steam_id_matches(p.get("account_id", p.get("steam_id")))), {})
+    hero_id = petek.get("hero_id")
+    hero_text = f"Герой ID {hero_id}" if hero_id is not None else "герой пока не определён"
+    if announce:
+        await app.bot.send_message(
+            chat_id=int(chat_id),
+            text=(
+                "🔴 ПЕТЕК ЗАШЁЛ В DEADLOCK!\n\n"
+                f"Матч: {match_id}\n{hero_text}\n\n"
+                "Включаю наблюдение. Буду писать о заметных изменениях K/D/A, уроне и экономике. "
+                "Без спама каждые две секунды — только события и важные обновления."
+            ),
+        )
+    params = {
+        "match_id": match_id,
+        "query": f"SELECT * FROM {LIVE_QUERY_TABLE}",
+    }
+    headers = {"Accept": "text/event-stream"}
+    if DEADLOCK_API_KEY:
+        headers["X-API-KEY"] = DEADLOCK_API_KEY
+    timeout = httpx.Timeout(connect=25.0, read=None, write=25.0, pool=25.0)
+    last_stats = None
+    last_sent = 0.0
+    last_progress = 0.0
+    event_name = "message"
+    data_lines = []
+
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/2.0"}, timeout=timeout) as stream_client:
+        async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
+            if response.status_code in (400, 404, 409, 429, 503, 504):
+                body = (await response.aread()).decode("utf-8", "replace")[:500]
+                raise RuntimeError(f"Live stream HTTP {response.status_code}: {body}")
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif line == "":
+                    if data_lines:
+                        raw = "\n".join(data_lines)
+                        data_lines = []
+                        try:
+                            payload = json.loads(raw)
+                        except json.JSONDecodeError:
+                            event_name = "message"
+                            continue
+                        if event_name == "end":
+                            log.info("Live stream завершён для матча %s", match_id)
+                            return
+                        if event_name == "error":
+                            raise RuntimeError(f"Live stream error: {raw[:400]}")
+                        # Stream may wrap the row; accept both direct and nested payloads.
+                        row = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+                        if not isinstance(row, dict):
+                            event_name = "message"
+                            continue
+                        player_id = row.get("steam_id", row.get("account_id"))
+                        if player_id is None or not steam_id_matches(player_id):
+                            event_name = "message"
+                            continue
+                        stats = {
+                            "kills": int(row.get("kills", 0) or 0),
+                            "deaths": int(row.get("deaths", 0) or 0),
+                            "assists": int(row.get("assists", 0) or 0),
+                            "net_worth": int(row.get("net_worth", 0) or 0),
+                            "hero_damage": int(row.get("hero_damage", 0) or 0),
+                        }
+                        elapsed = int(float(row.get("game_time", row.get("duration_s", 0)) or 0))
+                        if last_stats is None:
+                            last_stats = stats
+                            last_progress = asyncio.get_running_loop().time()
+                            event_name = "message"
+                            continue
+                        now = asyncio.get_running_loop().time()
+                        kind = None
+                        if stats["kills"] > last_stats["kills"]:
+                            kind = "kill"
+                        elif stats["deaths"] > last_stats["deaths"]:
+                            kind = "death"
+                        elif stats["assists"] > last_stats["assists"]:
+                            kind = "assist"
+                        elif stats["hero_damage"] - last_stats["hero_damage"] >= 2500 and now - last_progress >= 75:
+                            kind = "damage"
+                        elif stats["net_worth"] - last_stats["net_worth"] >= 1500 and now - last_progress >= 75:
+                            kind = "rich"
+                        elif now - last_progress >= 180:
+                            kind = "progress"
+                        if kind and now - last_sent >= (25 if kind in ("kill", "death") else 60):
+                            try:
+                                await send_live_comment(app.bot, chat_id, kind, stats, elapsed)
+                                last_sent = now
+                                last_progress = now
+                            except Exception:
+                                log.exception("Не удалось отправить live-комментарий")
+                        last_stats = stats
+                    event_name = "message"
+
+
+async def live_match_loop(app: Application):
+    """Discover the target in active matches, then keep one SSE stream per match."""
+    headers = {"User-Agent": "PetekTracker/2.0"}
+    if DEADLOCK_API_KEY:
+        headers["X-API-KEY"] = DEADLOCK_API_KEY
+    async with httpx.AsyncClient(headers=headers, timeout=25) as client:
+        while True:
+            try:
+                if not get_setting("group_chat_id"):
+                    await asyncio.sleep(LIVE_POLL_SECONDS)
+                    continue
+                match = await find_petek_active_match(client)
+                if match:
+                    match_id = str(match.get("match_id"))
+                    if get_setting("last_live_match_id") != match_id:
+                        set_setting("last_live_match_id", match_id)
+                        set_setting("live_stream_status", "pending")
+                        set_setting("live_warned_match", "")
+                        log.info("Найден активный матч Петека: %s", match_id)
+                    status = get_setting("live_stream_status")
+                    if status != "ended":
+                        announce = get_setting("last_live_announced_match_id") != match_id
+                        if announce:
+                            set_setting("last_live_announced_match_id", match_id)
+                        try:
+                            await watch_live_match(app, client, match, announce=announce)
+                            set_setting("live_stream_status", "ended")
+                            log.info("Live-поток матча %s завершён", match_id)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            set_setting("live_stream_status", "retry")
+                            log.exception("Не удалось подключиться к live-потоку матча %s", match_id)
+                            if get_setting("live_warned_match") != match_id:
+                                await app.bot.send_message(
+                                    chat_id=int(get_setting("group_chat_id")),
+                                    text=(
+                                        "⚠️ ПЕТЕКОВ МАТЧ НАЙДЕН, НО LIVE-ПОТОК ПОКА НЕ ОТКРЫЛСЯ.\n"
+                                        "Я попробую подключиться ещё раз. Если трансляция не появится у источника, "
+                                        "после игры всё равно пришлю итог."
+                                    ),
+                                )
+                                set_setting("live_warned_match", match_id)
+                            await asyncio.sleep(90)
+                            continue
+                    else:
+                        await asyncio.sleep(LIVE_POLL_SECONDS)
+                        continue
+                else:
+                    # No active match found: allow the next match to be announced normally.
+                    set_setting("last_live_match_id", "")
+                    set_setting("live_stream_status", "idle")
+            except asyncio.CancelledError:
+                raise
+            except ApiTemporarilyUnavailable as exc:
+                log.warning("%s", exc)
+                if exc.retry_after:
+                    await asyncio.sleep(max(LIVE_POLL_SECONDS, min(exc.retry_after, 600)))
+                    continue
+            except Exception:
+                log.exception("Ошибка поиска активного матча Петека")
+            await asyncio.sleep(LIVE_POLL_SECONDS)
 
 
 async def poll_loop(app: Application):
@@ -316,33 +595,30 @@ async def poll_loop(app: Application):
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "💀 ПЕТЕК TRACKER НА СВЯЗИ.\n\n"
-        "/setgroup — подключить эту группу\n"
-        "/wr — винрейт за сегодня\n"
-        "/wr YYYY-MM-DD — винрейт за дату\n"
-        "/stats — последние 10 матчей\n"
-        "/last — последний сохранённый матч\n"
-        "/health — состояние трекера\n"
-        "/help — все команды"
+        "💀 PETEK TRACKER — АВТОМАТИЧЕСКИЙ НАБЛЮДАТЕЛЬ DEADLOCK\n\n"
+        "Я сам ищу матчи Петека и пишу в подключённую группу. "
+        "Во время доступного live-потока отслеживаю K/D/A, урон и net worth, "
+        "а после матча присылаю итог.\n\n"
+        "Команды: /setgroup — подключить группу, /stats — последние матчи, "
+        "/last — последний матч, /wr — винрейт, /health — состояние, /help — помощь."
     )
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "КОМАНДЫ ПЕТЕК TRACKER 💀\n\n"
-        "/setgroup — назначить эту группу для игровых сообщений\n"
-        "/wr — винрейт за сегодняшний день\n"
-        "/wr 2026-12-14 — винрейт за выбранную дату\n"
-        "/stats — сводка последних 10 засчитанных матчей\n"
-        "/last — последний сохранённый матч\n"
-        "/health — состояние подключения и последняя синхронизация\n"
-        "/chatid — ID текущего чата\n\n"
-        f"Часовой пояс статистики: {TIMEZONE_NAME}"
+        "🤖 ЧТО УМЕЕТ PETEK TRACKER\n\n"
+        "🔴 САМ ИЩЕТ АКТИВНЫЕ МАТЧИ ПЕТЕКА.\n"
+        "⚔️ Во время доступного live-потока следит за убийствами, смертями и ассистами через изменение статистики.\n"
+        "📊 Отслеживает урон по героям и net worth.\n"
+        "🏁 После завершения матча присылает итоговый K/D/A и результат.\n"
+        "📈 Хранит статистику матчей, считает винрейт и дневные итоги.\n\n"
+        "КОМАНДЫ\n"
+        "/setgroup — подключить эту группу\n"
+        "/wr — винрейт за сегодня; /wr YYYY-MM-DD — за дату\n"
+        "/stats — сводка последних 10 матчей\n"
+        "/last — последний матч\n"
+        "/health — состояние бота и мониторинга"
     )
-
-
-async def cmd_chatid(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(f"ID этого чата: `{update.effective_chat.id}`", parse_mode="Markdown")
 
 
 async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -350,7 +626,12 @@ async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Команду /setgroup нужно выполнить в общей группе.")
         return
     set_setting("group_chat_id", update.effective_chat.id)
-    await update.message.reply_text("💀 ГРУППА ПОДКЛЮЧЕНА. НОВЫЕ РЕЗУЛЬТАТЫ ПЕТЕКА БУДУТ ПОЯВЛЯТЬСЯ ЗДЕСЬ.")
+    await update.message.reply_text(
+        "💀 ГРУППА ПОДКЛЮЧЕНА.\n\n"
+        "Я буду сам искать матчи Петека, писать о заметных игровых событиях, "
+        "обновлять статистику и присылать итог после игры.\n\n"
+        "Проверить возможности: /help. Проверить работу: /health."
+    )
 
 
 async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -418,7 +699,9 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Первичная синхронизация: {'готова' if initialized else 'ещё не выполнена'}\n"
         f"Группа подключена: {'да' if chat_id else 'нет'}\n"
         f"Последний сохранённый матч: {last_match}\n"
-        f"Интервал проверки: {POLL_SECONDS // 60} мин.\n"
+        f"Проверка активных матчей: каждые {LIVE_POLL_SECONDS} сек.\n"
+        f"История матчей: каждые {POLL_SECONDS // 60} мин.\n"
+        f"Live-матч: {get_setting('last_live_match_id') or 'не найден'} ({get_setting('live_stream_status') or 'ожидание'})\n"
         f"Часовой пояс: {TIMEZONE_NAME}"
     )
 
@@ -449,11 +732,12 @@ async def daily_report_loop(app: Application):
 async def post_init(app: Application):
     init_db()
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
+    app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["daily_task"] = asyncio.create_task(daily_report_loop(app))
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "daily_task"):
+    for name in ("poll_task", "live_task", "daily_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
@@ -478,13 +762,12 @@ def main():
     )
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(CommandHandler("chatid", cmd_chatid))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
     app.add_handler(CommandHandler("wr", cmd_wr))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("last", cmd_last))
     app.add_handler(CommandHandler("health", cmd_health))
-    log.info("Petek Tracker запускается; poll=%s сек.; timezone=%s", POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 2.0 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

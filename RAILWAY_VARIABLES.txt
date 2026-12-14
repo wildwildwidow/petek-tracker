@@ -1,17 +1,21 @@
-Добавь эти переменные в Railway → Service → Variables.
+Добавь/оставь эти переменные в Railway → Service → Variables.
 Значения без кавычек.
 
-BOT_TOKEN=ВСТАВЬ_СВОЙ_ТОКЕН_ОТ_BOTFATHER
+BOT_TOKEN=ТВОЙ_УЖЕ_СОЗДАННЫЙ_ТОКЕН
 DEADLOCK_ACCOUNT_ID=1139961687
 POLL_SECONDS=420
+LIVE_POLL_SECONDS=25
+LIVE_QUERY_TABLE=player_controller
 TIMEZONE=Europe/Moscow
 DATABASE_PATH=/data/petek_tracker.sqlite3
 
-Необязательно:
-STICKER_FILE_IDS=
+Необязательно (если у тебя есть API key Deadlock API):
+DEADLOCK_API_KEY=
 LOG_LEVEL=INFO
 
 Важно:
-- BOT_TOKEN — секрет, не загружать в GitHub.
-- Mount Path для Railway Volume должен быть /data.
-- Не ставь POLL_SECONDS меньше 360.
+- Не меняй и не пересоздавай BOT_TOKEN, если текущий токен работает.
+- Не загружай токен в GitHub и не отправляй его в переписку.
+- Mount Path Railway Volume должен оставаться /data.
+- Историю матчей не опрашивать чаще 6 минут: у неё отдельные ограничения.
+- Активные матчи проверяются отдельно раз в 25 секунд.
