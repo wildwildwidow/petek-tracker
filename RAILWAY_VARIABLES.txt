@@ -1,22 +1,26 @@
-ПЕТЕК TRACKER 6.0 — ПЕРЕМЕННЫЕ RAILWAY
+PETEK TRACKER 6.3 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
-Обязательные:
+ОБЯЗАТЕЛЬНЫЕ:
 BOT_TOKEN — токен Telegram-бота.
-GROQ_API_KEY — ключ Groq.
+GROQ_API_KEY — ключ Groq для разговорного ИИ и анализа изображений.
 
-Discord:
+DISCORD:
 DISCORD_BOT_TOKEN — токен Discord-бота.
 DISCORD_USER_ID=634943723062558730
+DISCORD_GUILD_ID — необязательно, ID конкретного Discord-сервера, если нужно ограничить наблюдение им.
 
-Deadlock:
+DEADLOCK:
 DEADLOCK_ACCOUNT_ID=1139961687
+DEADLOCK_API_KEY — настоятельно рекомендуется для более надёжного live-потока и очереди API.
+STEAM_ID64=76561199100227415
+STEAM_API_KEY — необязателен; нужен для публичного Steam Presence.
 TIMEZONE=Europe/Moscow
 DATABASE_PATH=/data/petek_tracker.sqlite3
 GROQ_MODEL=openai/gpt-oss-120b
 
-Рекомендуемые интервалы:
+РЕКОМЕНДУЕМЫЕ ИНТЕРВАЛЫ:
 LIVE_POLL_SECONDS=15
 ACTIVE_FALLBACK_POLL_SECONDS=45
 RECENT_FETCH_POLL_SECONDS=12
@@ -26,6 +30,6 @@ ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
 LIVE_ROAST_INTERVAL_MINUTES=90
 
-Если текущие интервалы уже работают без ошибок, не меняйте их ради обновления версии. Значение LIVE_POLL_SECONDS=20 допустимо; RECENT_FETCH_POLL_SECONDS можно оставить 12.
+Не ставьте опрос активных матчей ниже 15 секунд без необходимости. Длительный SSE-поток эффективнее частых повторных запросов. Без DEADLOCK_API_KEY повторные открытия live-stream ограничены и выполняются реже, чтобы учитывать upstream spectate quota.
 
-STEAM_API_KEY и DEADLOCK_API_KEY необязательны. Не удаляйте Railway Volume /data: там хранятся база, история, настройки и память бота.
+Сохраните существующий Railway Volume /data. Не очищайте SQLite и не удаляйте настройки группы/память.

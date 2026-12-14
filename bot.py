@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.0"
+BOT_VERSION = "6.3"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -67,8 +67,6 @@ GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 AI_HISTORY_LIMIT = max(6, min(20, int(os.getenv("AI_HISTORY_LIMIT", "12"))))
 AI_MAX_REPLY_TOKENS = max(300, min(1600, int(os.getenv("AI_MAX_REPLY_TOKENS", "1200"))))
-AI_REPLY_COOLDOWN = max(2, int(os.getenv("AI_REPLY_COOLDOWN", "3")))
-AI_LAST_REPLY = {}
 INACTIVITY_NUDGE_HOURS = max(24, int(os.getenv("INACTIVITY_NUDGE_HOURS", "48")))
 INACTIVITY_REPEAT_HOURS = max(24, int(os.getenv("INACTIVITY_REPEAT_HOURS", "72")))
 ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
@@ -86,6 +84,7 @@ PANEL_IMAGES = {
     "review": Path(__file__).with_name("assets") / "panel_review.jpg",
     "chat": Path(__file__).with_name("assets") / "panel_chat.jpg",
     "help": Path(__file__).with_name("assets") / "panel_help.jpg",
+    "health": Path(__file__).with_name("assets") / "panel_health.jpg",
 }
 
 try:
@@ -334,19 +333,50 @@ async def groq_vision_completion(image_bytes: bytes, mime_type: str, user_prompt
     return content.strip()
 
 
+def message_mentions_bot(message, bot, cached_username=""):
+    """Reliable Telegram mention detection, including entity-based mentions.
+
+    Telegram may provide the bot username through get_me only after startup, so
+    keep the known public username as a safe fallback. A text_mention entity is
+    accepted only when it points to this exact bot account.
+    """
+    username = (getattr(bot, "username", None) or cached_username or "PetekTrackerBot").strip().lstrip("@")
+    text_value = (getattr(message, "text", None) or getattr(message, "caption", None) or "")
+    if re.search(rf"(?<![\w])@{re.escape(username)}(?![\w])", text_value, flags=re.IGNORECASE):
+        return True
+    bot_id = getattr(bot, "id", None)
+    for entity in (getattr(message, "entities", None) or []) + (getattr(message, "caption_entities", None) or []):
+        if getattr(entity, "type", "") == "text_mention":
+            target = getattr(entity, "user", None)
+            if target and bot_id and getattr(target, "id", None) == bot_id:
+                return True
+        elif getattr(entity, "type", "") == "mention":
+            # Entity offsets are UTF-16 based; regex on the original text is
+            # safer around emoji and other non-BMP characters.
+            if re.search(rf"(?<![\w])@{re.escape(username)}(?![\w])", text_value, flags=re.IGNORECASE):
+                return True
+    return False
+
+
 async def ai_image_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
-    if not message or not user or user.is_bot or not chat or not GROQ_API_KEY:
+    if not message or not user or user.is_bot or not chat:
+        return
+    if not GROQ_API_KEY:
+        if chat.type not in ("group", "supergroup") or message_mentions_bot(
+            message, context.bot, context.bot_data.get("bot_username", "")
+        ):
+            await message.reply_text("ИИ сейчас не подключён: в Railway не задан GROQ_API_KEY.")
         return
     if chat.type in ("group", "supergroup"):
         configured_chat = get_setting("group_chat_id")
         if not configured_chat or str(chat.id) != str(configured_chat):
             return
-        bot_username = (context.bot.username or "").lower()
+        bot_username = (context.bot.username or context.bot_data.get("bot_username") or "PetekTrackerBot").strip().lstrip("@").lower()
         caption_for_route = (message.caption or "").lower()
-        mentioned_bot = bool(bot_username and re.search(rf"(?<![\w])@{re.escape(bot_username)}(?![\w])", caption_for_route, flags=re.IGNORECASE))
+        mentioned_bot = message_mentions_bot(message, context.bot, context.bot_data.get("bot_username", ""))
         # In groups, image analysis also requires an explicit @mention in the caption.
         if not mentioned_bot:
             return
@@ -622,16 +652,17 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message or not message.text or not user or user.is_bot or not chat:
         return
     if not GROQ_API_KEY:
-        # Never answer group chatter just because the user replied to the bot.
-        if chat.type not in ("group", "supergroup"):
-            await message.reply_text("ИИ сейчас не подключён. Проверь подключение модели в настройках Railway.")
+        if chat.type not in ("group", "supergroup") or message_mentions_bot(
+            message, context.bot, context.bot_data.get("bot_username", "")
+        ):
+            await message.reply_text("ИИ сейчас не подключён: в Railway не задан GROQ_API_KEY.")
         return
 
     user_text = message.text.strip()
     if not user_text:
         return
-    bot_username = (context.bot.username or "").strip().lstrip("@")
-    is_mentioned = bool(bot_username and re.search(rf"(?<![\w])@{re.escape(bot_username)}(?![\w])", user_text, flags=re.IGNORECASE))
+    bot_username = (context.bot.username or context.bot_data.get("bot_username") or "PetekTrackerBot").strip().lstrip("@")
+    is_mentioned = message_mentions_bot(message, context.bot, context.bot_data.get("bot_username", ""))
     is_directed = is_mentioned
 
     if chat.type in ("group", "supergroup"):
@@ -642,11 +673,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if configured_chat and str(chat.id) != str(configured_chat):
             return
         if not configured_chat:
-            return
-        now = asyncio.get_running_loop().time()
-        previous = AI_LAST_REPLY.get(chat.id, 0.0)
-        if now - previous < AI_REPLY_COOLDOWN:
-            await message.reply_text("Секунду, обрабатываю предыдущее обращение.")
+            await message.reply_text("Сначала подключи эту группу командой /setgroup — после этого я буду отвечать на @упоминание.")
             return
 
     if chat.type in ("group", "supergroup") and bot_username:
@@ -673,8 +700,9 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
         if not answer:
             if is_directed:
-                await message.reply_text("Я на связи, но не смог сформировать ответ. Попробуй переформулировать вопрос.")
-            return
+                answer = "Я на связи. Сформулируй запрос ещё раз — разберу его."
+            else:
+                return
         answer = answer.strip()
         if answer == "[[SILENT]]" or answer.startswith("[[SILENT]]"):
             if is_directed:
@@ -690,8 +718,6 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         save_ai_message(chat.id, "assistant", answer)
         await reply_formatted(message, answer, context.bot)
-        if chat.type in ("group", "supergroup"):
-            AI_LAST_REPLY[chat.id] = asyncio.get_running_loop().time()
         if sticker_emoji:
             await send_context_sticker(context.bot, chat.id, sticker_emoji)
     except httpx.HTTPStatusError as exc:
@@ -1013,7 +1039,6 @@ async def send_match(bot, chat_id, match):
                 generated = re.sub(r"\s+", " ", generated).strip(" \n-–—,;:")
                 generated = re.sub(r"@\w+", "ПЕТЕК", generated)
                 if generated:
-                    generated = re.sub(r"@\w+", "ПЕТЕК", generated)
                     if not generated.upper().startswith("ПЕТЕК"):
                         generated = f"ПЕТЕК, {generated[0].lower() + generated[1:]}"
                     roast = generated[:360]
@@ -1397,8 +1422,16 @@ async def watch_live_match(app, client, match, announce=False):
     async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.4"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
+                status = response.status_code
+                retry_header = response.headers.get("Retry-After", "")
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
-                raise RuntimeError(f"Live stream HTTP {response.status_code}: {body}")
+                if status in (429, 503, 504):
+                    retry_seconds = int(retry_header) if retry_header.isdigit() else None
+                    raise ApiTemporarilyUnavailable(
+                        f"Deadlock live stream HTTP {status}; Retry-After={retry_header or 'не указан'}; {body}",
+                        retry_seconds,
+                    )
+                raise RuntimeError(f"Live stream HTTP {status}: {body}")
             response.raise_for_status()
             set_setting("live_stream_status", "active")
             stream_lines = response.aiter_lines().__aiter__()
@@ -1585,10 +1618,26 @@ async def live_match_loop(app: Application):
                             set_setting("live_stream_status", "ended" if stream_ended else "retry")
                             log.info("Live-поток матча %s завершён=%s", match_id, stream_ended)
                             if not stream_ended:
-                                await asyncio.sleep(45)
+                                retry_delay = 90 if DEADLOCK_API_KEY else 600
+                                log.warning("Live-поток завершился; повторное подключение через %s сек. (ключ API: %s)",
+                                            retry_delay, "есть" if DEADLOCK_API_KEY else "нет")
+                                await asyncio.sleep(retry_delay)
                                 continue
                         except asyncio.CancelledError:
                             raise
+                        except ApiTemporarilyUnavailable as exc:
+                            set_setting("live_stream_status", "retry")
+                            log.warning("Live API временно ограничил поток: %s", exc)
+                            base_delay = 90 if DEADLOCK_API_KEY else 600
+                            retry_delay = max(base_delay, min(exc.retry_after or base_delay, 1800))
+                            if get_setting("live_warned_match") != match_id:
+                                await app.bot.send_message(
+                                    chat_id=int(get_setting("group_chat_id")),
+                                    text="⚠️ ПЕТЕК: live-источник временно ограничил подключение. Повторю попытку с учётом лимита API.",
+                                )
+                                set_setting("live_warned_match", match_id)
+                            await asyncio.sleep(retry_delay)
+                            continue
                         except Exception as exc:
                             set_setting("live_stream_status", "retry")
                             log.exception("Не удалось подключиться к live-потоку матча %s", match_id)
@@ -1602,7 +1651,8 @@ async def live_match_loop(app: Application):
                                     ),
                                 )
                                 set_setting("live_warned_match", match_id)
-                            await asyncio.sleep(90)
+                            retry_delay = 90 if DEADLOCK_API_KEY else 600
+                            await asyncio.sleep(retry_delay)
                             continue
                     else:
                         await asyncio.sleep(LIVE_POLL_SECONDS)
@@ -2319,8 +2369,7 @@ def panel_home_text():
         "🎮 Матчи — последние результаты\n"
         "📊 Статистика — последние 10, неделя и карьера\n"
         "🎯 Разбор — выводы по сохранённой истории\n"
-        "💬 ИИ-чат — вызов через @упоминание бота\n"
-        "❔ Помощь — команды и правила использования\n\n"
+        "💬 ИИ-чат — вызов через @упоминание бота\n\n"
         f"<i>{now} МСК  ·  v{BOT_VERSION}</i>"
     )
 
@@ -2423,28 +2472,24 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "home":
         text = panel_home_text()
     elif action == "help":
-        bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
         text = (
-            "<b>❔ ПОМОЩЬ · ПЕТЕК TRACKER</b>\n\n"
-            "<b>/panel</b> — открыть панель управления.\n"
-            "<b>/matches</b> — последние матчи.\n"
-            "<b>/stats</b> — статистика.\n"
-            "<b>/review</b> — разбор сохранённых игр.\n"
-            "<b>/health</b> — краткое состояние трекера.\n\n"
-            f"В группе ИИ отвечает только на сообщение с <code>@{html.escape(bot_username)}</code>.\n"
-            "Ответ на сообщение бота без @ не вызывает ИИ.\n"
-            "Обычные сообщения группа не засоряют.\n\n"
-            "Автоматические итоги матчей и важные игровые события публикуются самостоятельно.\n"
-            "Имя игрока в сообщениях: <b>ПЕТЕК</b>. Без Telegram-тегов."
+            "<b>❔ ПОМОЩЬ PETEK TRACKER</b>\n\n"
+            "<b>/panel</b> — открыть центр управления\n"
+            "<b>/help</b> — эта справка\n"
+            "<b>/matches</b> — последние матчи\n"
+            "<b>/stats</b> — статистика\n"
+            "<b>/activity</b> — текущая активность\n"
+            "<b>/review</b> — разбор матчей\n\n"
+            "В группе ИИ отвечает только на прямое @упоминание бота.\n"
+            "Обычные сообщения не запускают ИИ. Ответ на сообщение бота без @ тоже не запускает.\n\n"
+            "ПЕТЕК — имя игрока. Бот не отмечает его через Telegram."
         )
     elif action == "chat":
-        bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
         text = (
             "<b>💬 ИИ-ЧАТ</b>\n\n"
-            f"В группе вызови меня через <code>@{html.escape(bot_username)}</code> и задай вопрос.\n"
-            "Без @упоминания я не отвечаю, даже если ты нажал «Ответить» на моё сообщение.\n"
-            "В личном чате можно писать обычным сообщением.\n\n"
-            "<i>Автоматические итоги матчей и важные игровые события приходят отдельно.</i>"
+            "В обычном групповом разговоре я молчу. Чтобы вызвать ИИ, напиши <code>@имя_бота</code> и свой вопрос.\n"
+            "Ответ на сообщение бота без @упоминания не вызывает ИИ.\n\n"
+            "<i>Навигация остаётся в этой панели.</i>"
         )
     else:
         handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review}
@@ -2498,28 +2543,24 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
     caption = (
-        "<b>❔ ПЕТЕК TRACKER — ПОМОЩЬ</b>\n\n"
-        "<b>/panel</b> — панель управления\n"
+        "<b>❔ PETEK TRACKER — ПОМОЩЬ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "<b>/panel</b> — центр управления\n"
         "<b>/matches</b> — последние матчи\n"
         "<b>/stats</b> — статистика\n"
-        "<b>/review</b> — разбор игр\n"
-        "<b>/health</b> — краткое состояние\n\n"
-        f"В группе ИИ отвечает только на сообщение с <code>@{html.escape(bot_username)}</code>.\n"
-        "Ответ на сообщение бота без @ не вызывает ИИ.\n"
-        "Автоматические итоги матчей и важные игровые события приходят сами.\n\n"
-        "Игрок в сообщениях всегда называется <b>ПЕТЕК</b> — без тегов и уведомлений."
+        "<b>/activity</b> — текущая активность\n"
+        "<b>/review</b> — разбор матчей\n"
+        "<b>/health</b> — технический статус\n\n"
+        "В группе ИИ отвечает только на прямое @упоминание бота.\n"
+        "ПЕТЕК — имя игрока. Бот не отмечает его через Telegram.\n\n"
+        "Нажми кнопку ниже, чтобы открыть нужный раздел."
     )
-    photo_path = PANEL_IMAGES.get("help")
-    if photo_path and photo_path.is_file():
-        with open(photo_path, "rb") as photo:
-            await update.effective_message.reply_photo(
-                photo=photo, caption=panel_caption(caption), parse_mode="HTML",
-                reply_markup=panel_keyboard(),
-            )
-    else:
-        await update.effective_message.reply_text(caption, parse_mode="HTML", reply_markup=panel_keyboard())
+    with open(panel_image_for("help"), "rb") as photo:
+        await update.effective_message.reply_photo(
+            photo=photo, caption=panel_caption(caption), parse_mode="HTML",
+            reply_markup=panel_keyboard(),
+        )
 
 
 async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2529,7 +2570,7 @@ async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     set_setting("group_chat_id", update.effective_chat.id)
     await update.effective_message.reply_text(
         "💀 Группа подключена.\n\n"
-        "Я буду сам искать матчи ПЕТЕК, публиковать важные игровые события, редкие подколы без Telegram-упоминаний и итоги матчей.\n\n"
+        "Я буду отслеживать матчи ПЕТЕК, публиковать важные игровые события, редкие подколы без Telegram-упоминаний и итоги матчей.\n\n"
         "Панель управления сейчас создам и попробую закрепить. Проверить работу: /health."
     )
     await cmd_panel(update, context)
@@ -2547,7 +2588,7 @@ async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
             {"role": "user", "content": "Проверка соединения."},
         ], temperature=0.1)
         if answer:
-            await message.reply_text(f"✅ ИИ действительно отвечает. Модель: {GROQ_MODEL}. В личке отвечаю на сообщения; в группе проверь /setgroup и отключённый Privacy Mode у BotFather.")
+            await message.reply_text(f"✅ ИИ действительно отвечает. Модель: {GROQ_MODEL}. В группе проверь, что она подключена через /setgroup и бот добавлен в нужный чат.")
         else:
             await message.reply_text("⚠️ Groq доступен, но вернул пустой ответ. Проверь модель и лимиты.")
     except httpx.HTTPStatusError as exc:
@@ -2822,37 +2863,63 @@ async def cmd_roast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     initialized = get_setting("initialized") == "1"
-    group_ok = bool(get_setting("group_chat_id"))
-    ai_ok = bool(GROQ_API_KEY)
-    discord_ok = get_setting("discord_connected") == "1"
+    chat_id = get_setting("group_chat_id")
     rows = fetch_recent_matches(1)
-    last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M") if rows else "пока нет данных"
+    last_match = "нет данных"
+    if rows:
+        last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
     live_id = get_setting("last_live_match_id") or ""
     live_status = get_setting("live_stream_status") or "ожидание"
+    status_labels = {
+        "active": "получаю игровые данные",
+        "pending": "матч найден, подключаюсь",
+        "retry": "переподключаюсь к матчу",
+        "connecting": "подключаюсь к матчу",
+        "game_running": "Deadlock запущен, конкретная катка пока не найдена",
+        "idle": "сейчас матч не подтверждён",
+        "ended": "матч завершён",
+        "ожидание": "ожидаю данные",
+    }
     if live_id and live_status in {"active", "pending", "retry", "connecting"}:
-        activity = "Матч найден — получаю игровые данные."
-    elif activity_confirms_deadlock():
-        activity = "ПЕТЕК запустил Deadlock, конкретный матч пока не найден."
-    elif discord_ok:
-        activity = "Сейчас нет подтверждённой игровой активности."
+        live_label = f"найден, номер {live_id}; {status_labels.get(live_status, 'получаю данные')}"
     else:
-        activity = "Жду свежего сигнала об активности."
-    issues = []
-    if get_setting("active_match_error"):
-        issues.append("поиск матча")
-    if get_setting("last_history_sync_error"):
-        issues.append("обновление истории")
-    if get_setting("steam_presence_error"):
-        issues.append("Steam")
-    issue_line = "Есть технические предупреждения — подробности доступны владельцу в Railway Logs." if issues else "Ошибок не обнаружено."
+        live_label = status_labels.get(live_status, "пока не подтверждён")
+        if not live_id and activity_confirms_deadlock():
+            live_label = "ПЕТЕК запустил Deadlock, но конкретная катка пока не найдена"
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    live_at = int(get_setting("last_live_stats_at") or 0)
+    live_data_age = f"{max(0, now_ts-live_at)} сек. назад" if live_at else "ещё не поступали"
+    discord_state = "подключён" if get_setting("discord_connected") == "1" else ("токен добавлен, но соединения нет" if DISCORD_BOT_TOKEN else "не настроен")
+    steam_state = "включён" if STEAM_API_KEY else "не настроен (необязателен)"
+    search_mode = get_setting("active_match_last_mode") or ""
+    search_mode_label = {
+        "filtered_account_ids": "поиск по игровому ID ПЕТЕК",
+        "fallback_top200_scan": "дополнительная проверка открытого списка матчей",
+        "filtered_only_waiting_for_fallback": "основной поиск выполнен; жду следующей дополнительной проверки",
+    }.get(search_mode, "ещё не выполнялся")
     await update.effective_message.reply_text(
-        "🩺 <b>ПЕТЕК TRACKER</b>\n\n"
-        f"Синхронизация: {'готова' if initialized else 'в процессе'}.\n"
-        f"Группа: {'подключена' if group_ok else 'не подключена'}. ИИ: {'на связи' if ai_ok else 'не настроен'}.\n"
-        f"Discord: {'подключён' if discord_ok else 'ожидаю соединения'}.\n"
-        f"Последний сохранённый матч: {last_match}.\n\n"
-        f"{activity}\n\n{issue_line}",
-        parse_mode="HTML",
+        "🩺 СОСТОЯНИЕ ТРЕКЕРА ПЕТЕК\n\n"
+        f"Первичная синхронизация: {'готова' if initialized else 'ещё не выполнена'}\n"
+        f"Группа подключена: {'да' if chat_id else 'нет'}\n"
+        f"ИИ-модель: {'подключена' if GROQ_API_KEY else 'нет ключа'} ({GROQ_MODEL})\n"
+        f"Последний сохранённый матч: {last_match}\n"
+        f"Проверка активных матчей: каждые {LIVE_POLL_SECONDS} сек.\n"
+        f"Последняя проверка (МСК): {datetime.fromtimestamp(int(get_setting('active_match_checked_at') or 0), LOCAL_TZ).strftime('%H:%M:%S') if get_setting('active_match_checked_at') else 'нет'}\n"
+        f"Ошибка поиска матча: {(get_setting('active_match_error') or 'нет')[:140]}\n"
+        f"Способ поиска: {search_mode_label}; найдено матчей в списке: {get_setting('active_match_last_count') or '0'}\n"
+        f"ПЕТЕК распознан в последнем ответе: {'да' if get_setting('active_match_last_player_id') else 'нет'}\n"
+        f"Лента новых матчей Ingest: проверка каждые {RECENT_FETCH_POLL_SECONDS} сек.; последний матч: {get_setting('recent_index_match_id') or 'пока нет'}; матчей ПЕТЕК в ленте: {get_setting('recent_index_petek_count') or '0'}\n"
+        f"Обновление истории: каждые {POLL_SECONDS // 60} мин. или сразу после сигнала Ingest\n"
+        f"Текущая катка: {live_label}\n"
+        f"Последние игровые данные: {live_data_age}\n"
+        f"Последнее обновление истории: {datetime.fromtimestamp(int(get_setting('last_history_sync_at') or 0), LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if get_setting('last_history_sync_at') else 'нет'}\n"
+        f"Ошибка обновления истории: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
+        f"Discord: {discord_state}\n"
+        f"Steam: {steam_state}; проверка каждые {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
+        f"Ключ Deadlock API для live-потока: {'добавлен' if DEADLOCK_API_KEY else 'не добавлен (ограничены переподключения)'}\n"
+        f"Самостоятельные подколы: раз в {ROAST_MIN_INTERVAL_MINUTES}–{ROAST_MAX_INTERVAL_MINUTES} мин.; во время подтверждённой катки — только по важным игровым событиям.\n"
+        f"Напоминание вернуться в игру: после {INACTIVITY_NUDGE_HOURS} часов без подтверждённых матчей.\n\n"
+        "Важно: запуск Deadlock и найденная катка — разные состояния. Если матч не найден, это не означает, что ПЕТЕК не играет."
     )
 
 
@@ -3013,6 +3080,13 @@ async def weekly_report_loop(app: Application):
 async def post_init(app: Application):
     init_db()
     try:
+        me = await app.bot.get_me()
+        app.bot_data["bot_username"] = (me.username or "PetekTrackerBot").lstrip("@")
+        log.info("Telegram AI mention routing initialized for @%s (id=%s)", app.bot_data["bot_username"], me.id)
+    except Exception:
+        app.bot_data["bot_username"] = "PetekTrackerBot"
+        log.exception("Не удалось получить username бота; использую @PetekTrackerBot как резерв")
+    try:
         await app.bot.set_my_commands([
             BotCommand("panel", "Панель трекера"),
             BotCommand("help", "Как пользоваться ботом"),
@@ -3059,8 +3133,21 @@ def main():
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
-    # Main user navigation is intentionally consolidated in /panel.
-    # /setgroup and /health remain as owner/diagnostic commands.
+    # Keep every command documented in /help actually registered.
+    app.add_handler(CommandHandler("ai", cmd_ai))
+    app.add_handler(CommandHandler("forgetai", cmd_forgetai))
+    app.add_handler(CommandHandler("matches", cmd_matches))
+    app.add_handler(CommandHandler("stats", cmd_stats))
+    app.add_handler(CommandHandler("career", cmd_career))
+    app.add_handler(CommandHandler("weekly", cmd_weekly))
+    app.add_handler(CommandHandler("wr", cmd_wr))
+    app.add_handler(CommandHandler("activity", cmd_activity))
+    app.add_handler(CommandHandler("last", cmd_last))
+    app.add_handler(CommandHandler("review", cmd_review))
+    app.add_handler(CommandHandler("poke", cmd_poke))
+    app.add_handler(CommandHandler("roast", cmd_roast))
+    app.add_handler(CommandHandler("radar", cmd_radar))
+    app.add_handler(CommandHandler("discord", cmd_discord))
     app.add_handler(CommandHandler("health", cmd_health))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
