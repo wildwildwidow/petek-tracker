@@ -1,0 +1,17 @@
+Добавь эти переменные в Railway → Service → Variables.
+Значения без кавычек.
+
+BOT_TOKEN=ВСТАВЬ_СВОЙ_ТОКЕН_ОТ_BOTFATHER
+DEADLOCK_ACCOUNT_ID=1139961687
+POLL_SECONDS=420
+TIMEZONE=Europe/Moscow
+DATABASE_PATH=/data/petek_tracker.sqlite3
+
+Необязательно:
+STICKER_FILE_IDS=
+LOG_LEVEL=INFO
+
+Важно:
+- BOT_TOKEN — секрет, не загружать в GitHub.
+- Mount Path для Railway Volume должен быть /data.
+- Не ставь POLL_SECONDS меньше 360.
