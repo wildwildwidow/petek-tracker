@@ -1,10 +1,12 @@
-PETEK TRACKER 6.3 — ПЕРЕМЕННЫЕ RAILWAY
+PETEK TRACKER 6.7 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
 ОБЯЗАТЕЛЬНЫЕ:
 BOT_TOKEN — токен Telegram-бота.
-GROQ_API_KEY — ключ Groq для разговорного ИИ и анализа изображений.
+
+ОПЦИОНАЛЬНО, НО РЕКОМЕНДУЕТСЯ:
+GROQ_API_KEY — ключ Groq для разговорного ИИ, анализа изображений и AI-комментариев. Без него базовые команды, мониторинг и детерминированный разбор продолжают работать.
 
 DISCORD:
 DISCORD_BOT_TOKEN — токен Discord-бота.
@@ -25,7 +27,7 @@ LIVE_POLL_SECONDS=15
 ACTIVE_FALLBACK_POLL_SECONDS=45
 RECENT_FETCH_POLL_SECONDS=12
 POLL_SECONDS=420
-STEAM_POLL_SECONDS=60
+STEAM_POLL_SECONDS=45
 ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
 LIVE_ROAST_INTERVAL_MINUTES=90

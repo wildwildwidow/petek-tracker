@@ -1,5 +1,7 @@
 """Dependency-light smoke tests for Petek Tracker core routing and ID parsing."""
 import asyncio
+import json
+import sqlite3
 import importlib.util
 import sys
 import types
@@ -63,10 +65,19 @@ assert bot.active_matches_from_payload({"matches": [{"match_id": 1}]}) == [{"mat
 for key, asset in bot.PANEL_IMAGES.items():
     assert asset.is_file(), f"Missing panel image: {key} -> {asset}"
 
-# The commands exposed in help must exist in the application registration code.
+# Every command function must be registered; the help text names the actual command set.
 source = (ROOT / "bot.py").read_text(encoding="utf-8")
+import ast, re
+module_ast = ast.parse(source)
+defined_commands = {node.name[4:] for node in module_ast.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("cmd_")}
+registered_commands = set(re.findall(r'CommandHandler\("([^"]+)"', source))
+assert defined_commands == registered_commands, (defined_commands - registered_commands, registered_commands - defined_commands)
 for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "last", "review", "poke", "roast", "radar", "discord", "health"):
     assert f'CommandHandler("{command}"' in source, f"Command not registered: /{command}"
+help_source = source[source.index("async def cmd_help"):source.index("async def cmd_setgroup")]
+for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
+    assert f"/{command}" in help_source, f"Help text omits /{command}"
 
 # Exercise SQLite initialization, insert, pending notification, and notification marking.
 import tempfile
@@ -78,10 +89,340 @@ with tempfile.TemporaryDirectory() as tmp:
               "match_duration_s": 1800, "net_worth": 22000, "last_hits": 120, "denies": 4}
     assert bot.insert_match(sample) is True
     assert bot.insert_match(sample) is False
+    # Partial API refreshes must not wipe previously stored match facts.
+    partial = {"match_id": 987654321, "start_time": 1700000000}
+    assert bot.insert_match(partial) is False
+    with bot.connect_db() as conn:
+        preserved = conn.execute("SELECT kills,deaths,assists,net_worth,last_hits FROM matches WHERE match_id=?", (987654321,)).fetchone()
+    assert preserved == (8, 4, 9, 22000, 120), preserved
     assert len(bot.pending_notifications()) == 1
     bot.mark_match_notified(987654321)
     assert bot.pending_notifications() == []
     assert bot.fetch_recent_matches(1)[0][0] == 987654321
+    fallback_review = bot.match_review_text()
+    assert "Разбор последних 1 матчей" in fallback_review
+    assert "Средний K/D/A" in fallback_review
+    assert "Урон, Souls" in fallback_review
+    for offset in range(2, 11):
+        extra = dict(sample)
+        extra.update({"match_id": 987654321 + offset, "start_time": 1700000000 + offset,
+                      "player_kills": 5 + offset, "player_deaths": 3 + (offset % 4),
+                      "player_assists": 4 + offset})
+        assert bot.insert_match(extra) is True
+    comparative_review = bot.match_review_text()
+    assert "Разбор последних 10 матчей" in comparative_review
+    assert "Убийства + ассисты: изменение" in comparative_review
+    assert "\\n" not in comparative_review, "Review must contain real line breaks, not literal backslash-n"
+    assert "\n" in comparative_review, "Review should be formatted into readable lines"
+    assert "Средние Souls / net worth" in comparative_review
+
+    class _MetadataResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"match_id": 987654321, "players": [{"account_id": 1139961687,
+                "final_stats": {"net_worth": 31000, "player_damage": 42000,
+                                "player_damage_taken": 18000, "player_healing": 700}}]}]
+    class _MetadataClient:
+        def __init__(self): self.call = None
+        async def get(self, url, **kwargs):
+            self.call = (url, kwargs)
+            return _MetadataResponse()
+    metadata_client = _MetadataClient()
+    enriched = asyncio.run(bot.refresh_recent_match_metadata(metadata_client, [987654321]))
+    assert enriched == 1
+    assert metadata_client.call[1]["params"]["include_player_final_stats"] == "true"
+    # Successful metadata reads are cached to avoid repeated ClickHouse/API load.
+    class _NeverCallClient:
+        async def get(self, *args, **kwargs):
+            raise AssertionError("metadata cache should suppress duplicate request")
+    assert asyncio.run(bot.refresh_recent_match_metadata(_NeverCallClient(), [987654321])) == 0
+    with bot.connect_db() as conn:
+        stored = conn.execute("SELECT advanced_stats_json FROM matches WHERE match_id=?", (987654321,)).fetchone()[0]
+    assert json.loads(stored)["player_damage"] == 42000
+    enriched_review = bot.match_review_text()
+    assert "Урон по героям" in enriched_review
+    assert "Полученный урон по героям" in enriched_review
+    assert "Средний урон по героям в минуту" in enriched_review
+    assert "Средний net worth в минуту" in enriched_review
+    # A later partial metadata response merges with, rather than deletes, earlier facts.
+    with bot.connect_db() as conn:
+        conn.execute("UPDATE matches SET metadata_checked_at=0 WHERE match_id=?", (987654321,))
+        conn.commit()
+    class _SecondMetadataResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"match_id": 987654321, "players": [{"account_id": 1139961687,
+                "final_stats": {"objective_damage": 9000}}]}]
+    class _SecondMetadataClient:
+        async def get(self, url, **kwargs): return _SecondMetadataResponse()
+    assert asyncio.run(bot.refresh_recent_match_metadata(_SecondMetadataClient(), [987654321])) == 1
+    with bot.connect_db() as conn:
+        merged = json.loads(conn.execute("SELECT advanced_stats_json FROM matches WHERE match_id=?", (987654321,)).fetchone()[0])
+    assert merged["player_damage"] == 42000 and merged["objective_damage"] == 9000
+    assert bot.parse_sse_frame("end", []) == ("end", None)
+    assert bot.parse_sse_frame("message", ['{"steam_id":1139961687}']) == ("message", {"steam_id":1139961687})
+
+    # A pending Telegram result is retried even when the metadata API returns no new data.
+    with bot.connect_db() as conn:
+        conn.execute("UPDATE matches SET notified=1")
+        conn.commit()
+    pending_sample = dict(sample)
+    pending_sample.update({"match_id": 987654399, "start_time": 1700000999,
+                           "player_match_outcome": 2})
+    assert bot.insert_match(pending_sample) is True
+    class _EmptyMetadataResponse:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return []
+    class _EmptyMetadataClient:
+        async def get(self, url, **kwargs): return _EmptyMetadataResponse()
+    class _RetryBot:
+        def __init__(self): self.fail = True; self.sent = []
+        async def send_message(self, **kwargs):
+            if self.fail:
+                self.fail = False
+                raise RuntimeError("synthetic Telegram outage")
+            self.sent.append(kwargs)
+    retry_bot = _RetryBot()
+    bot.log.disabled = True
+    sent_count = asyncio.run(bot.flush_pending_notifications(retry_bot, _EmptyMetadataClient(), "-100123"))
+    bot.log.disabled = False
+    assert sent_count == 0 and any(row[0] == 987654399 for row in bot.pending_notifications())
+    sent_count = asyncio.run(bot.flush_pending_notifications(retry_bot, _EmptyMetadataClient(), "-100123"))
+    assert sent_count == 1 and not any(row[0] == 987654399 for row in bot.pending_notifications())
+
+    # Old SQLite databases are upgraded in place without dropping existing match rows.
+    old_db = Path(tmp) / "old.sqlite3"
+    with sqlite3.connect(old_db) as conn:
+        conn.execute("CREATE TABLE matches (match_id INTEGER PRIMARY KEY, start_time INTEGER NOT NULL, outcome INTEGER NOT NULL, kills INTEGER NOT NULL, deaths INTEGER NOT NULL, assists INTEGER NOT NULL, hero_id INTEGER, duration INTEGER, notified INTEGER NOT NULL DEFAULT 0)")
+        conn.execute("INSERT INTO matches VALUES (1, 100, 1, 2, 3, 4, 5, 600, 1)")
+    previous_db_path = bot.DB_PATH
+    bot.DB_PATH = str(old_db)
+    bot.init_db()
+    with bot.connect_db() as conn:
+        old_row = conn.execute("SELECT kills,advanced_stats_json,metadata_checked_at FROM matches WHERE match_id=1").fetchone()
+        migrated_columns = {row[1] for row in conn.execute("PRAGMA table_info(matches)")}
+    assert old_row == (2, None, 0)
+    assert "advanced_stats_json" in migrated_columns and "metadata_checked_at" in migrated_columns
+    bot.DB_PATH = previous_db_path
+
+    # A match with absent optional metrics must not produce fabricated zero averages.
+    empty_metrics_db = Path(tmp) / "empty_metrics.sqlite3"
+    bot.DB_PATH = str(empty_metrics_db)
+    bot.init_db()
+    bot.insert_match({"match_id": 777001, "start_time": 1700002000, "player_match_outcome": 2,
+                      "player_kills": 1, "player_deaths": 4, "player_assists": 0,
+                      "match_duration_s": 1200, "net_worth": 0, "last_hits": 0, "denies": 0, "hero_level": 0})
+    empty_review = bot.match_review_text()
+    assert "Средние Souls / net worth" not in empty_review
+    assert "Средние last hits" not in empty_review and "Средние denies" not in empty_review
+    bot.DB_PATH = previous_db_path
+
+    # The API enrichment stores only numeric facts and never fabricates absent values.
+    normalized = bot._numeric_stat_map({"final_stats": {
+        "net_worth": 12345, "player_damage": 23456, "player_damage_taken": 12000,
+        "player_healing": 450, "unknown_metric": 999,
+    }})
+    assert normalized == {"net_worth": 12345, "player_damage": 23456,
+                       "player_damage_taken": 12000, "player_healing": 450}
+    assert bot.normalize_live_player_row({"steam_id": 1139961687, "kills": 2}) == {
+        "kills": 2, "deaths": None, "assists": None, "net_worth": None,
+        "hero_damage": None, "last_hits": None, "hero_id": None,
+    }
+    assert bot.normalize_live_player_row({"steam_id": 123, "kills": 2}) is None
+    live_text = bot.live_stat_line({"kills": 2, "deaths": None, "assists": 1}, 125)
+    assert "K/D/A: 2/—/1" in live_text
+    assert "Net worth" not in live_text and "Урон по героям" not in live_text
+    assert "ПЕТЕК" not in live_text
+    assert bot.dedupe_petek_name("ПЕТЕК в матче. ПЕТЕК, хорошая игра.") == "ПЕТЕК в матче. он, хорошая игра."
+    assert bot.format_wr(bot.date(2026, 12, 14), 2, 3, 5, 40).count("ПЕТЕК") == 0
+    assert bot.format_weekly_report(bot.date(2026, 12, 14), 2, 3, 5, 40, (5, 6, 7)).count("ПЕТЕК") == 1
+
+def test_history_request_quota_guard():
+    old_key, old_get = bot.DEADLOCK_API_KEY, bot.get_setting
+    try:
+        bot.get_setting = lambda key: "1000" if key == "last_history_request_at" else None
+        bot.DEADLOCK_API_KEY = ""
+        assert bot.history_request_wait_seconds(1120) == 300
+        assert bot.history_request_wait_seconds(1420) == 0
+        bot.DEADLOCK_API_KEY = "api-key"
+        assert bot.history_request_wait_seconds(1030) == 30
+        assert bot.history_request_wait_seconds(1060) == 0
+    finally:
+        bot.DEADLOCK_API_KEY, bot.get_setting = old_key, old_get
+
+
+def test_activity_source_precedence_and_offline_confirmation():
+    old_get_setting = bot.get_setting
+    old_read_json = bot._read_json_setting
+    old_steam_snapshot = bot.steam_presence_snapshot
+    old_steam_key, old_discord_token = bot.STEAM_API_KEY, bot.DISCORD_BOT_TOKEN
+    try:
+        bot.STEAM_API_KEY = "steam-key"
+        bot.DISCORD_BOT_TOKEN = "discord-token"
+        bot.get_setting = lambda key: {"discord_connected": "1"}.get(key)
+        bot._read_json_setting = lambda key: {
+            "discord_presence_json": {"updated_at": int(bot.datetime.now(bot.timezone.utc).timestamp()),
+                                      "status": "online", "activity_data": [{"name": "Deadlock", "type": "playing"}]}
+        }.get(key, {})
+        bot.steam_presence_snapshot = lambda max_age=120: {"age_seconds": 5, "game_id": "570", "game": "Dota 2"}
+        state = bot.current_activity_snapshot()
+        assert state["game"] == "Dota 2" and state["game_source"] == "Steam", state
+        # One unavailable configured source means silence is not proof of inactivity.
+        bot.steam_presence_snapshot = lambda max_age=120: None
+        assert bot.activity_sources_confirm_inactive() is False
+        # Both sources fresh and explicitly negative is enough to confirm inactivity.
+        bot.steam_presence_snapshot = lambda max_age=120: {"age_seconds": 5, "game_id": "570", "game": "Dota 2"}
+        bot._read_json_setting = lambda key: {
+            "discord_presence_json": {"updated_at": int(bot.datetime.now(bot.timezone.utc).timestamp()), "status": "offline"}
+        }.get(key, {})
+        assert bot.activity_sources_confirm_inactive() is True
+    finally:
+        bot.get_setting = old_get_setting
+        bot._read_json_setting = old_read_json
+        bot.steam_presence_snapshot = old_steam_snapshot
+        bot.STEAM_API_KEY, bot.DISCORD_BOT_TOKEN = old_steam_key, old_discord_token
+
+
+async def test_active_match_lookup():
+    saved = {}
+    old_get, old_set = bot.get_setting, bot.set_setting
+    bot.get_setting = lambda key: saved.get(key)
+    bot.set_setting = lambda key, value: saved.__setitem__(key, str(value))
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"match_id": 445566, "players": [{"account_id": 1139961687, "hero_id": 7}]}]
+    class Client:
+        async def get(self, url, **kwargs):
+            assert url == bot.ACTIVE_MATCHES_URL
+            assert kwargs["params"] == {"account_ids": [1139961687]}
+            return Response()
+    try:
+        match = await bot.find_petek_active_match(Client())
+        assert match["match_id"] == 445566
+        assert match["_petek_player"]["hero_id"] == 7
+        assert saved["active_match_last_mode"] == "filtered_account_ids"
+    finally:
+        bot.get_setting, bot.set_setting = old_get, old_set
+
+
+async def test_match_result_message_name_once():
+    old_key = bot.GROQ_API_KEY
+    bot.GROQ_API_KEY = ""
+    sent = []
+    class Sender:
+        async def send_message(self, **kwargs): sent.append(kwargs["text"])
+    try:
+        await bot.send_match(Sender(), -100123, {
+            "match_id": 1234, "player_match_outcome": 1, "player_kills": 18,
+            "player_deaths": 7, "player_assists": 12, "match_duration_s": 2100,
+        })
+        assert len(sent) == 1 and sent[0].count("ПЕТЕК") == 1, sent
+        assert "18 / 7 / 12" in sent[0]
+        empty_optional = bot.build_match_message({
+            "player_match_outcome": 2, "player_kills": 1, "player_deaths": 2,
+            "player_assists": 3, "match_duration_s": 900,
+            "net_worth": 0, "last_hits": 0, "denies": 0, "hero_level": 0,
+        })
+        assert "Souls / net worth" not in empty_optional
+        assert "добиваний" not in empty_optional and "Deny:" not in empty_optional
+    finally:
+        bot.GROQ_API_KEY = old_key
+
+
+async def test_live_sse_stream_end_to_end():
+    old_async_client = bot.httpx.AsyncClient
+    old_get, old_set, old_key = bot.get_setting, bot.set_setting, bot.GROQ_API_KEY
+    settings = {"group_chat_id": "-100123"}
+    sent = []
+    class Sender:
+        async def send_message(self, **kwargs): sent.append(kwargs["text"])
+    class Response:
+        status_code = 200
+        headers = {}
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            rows = [
+                {"steam_id": 1139961687, "kills": 1, "deaths": 0, "assists": 0,
+                 "net_worth": 10000, "hero_damage": 500, "last_hits": 20, "hero_id": 7, "game_time": 120},
+                {"steam_id": 1139961687, "kills": 2, "deaths": 0, "assists": 1,
+                 "net_worth": 12000, "hero_damage": 800, "last_hits": 24, "hero_id": 7, "game_time": 180},
+            ]
+            for row in rows:
+                yield "event: message"
+                yield "data: " + json.dumps(row)
+                yield ""
+            yield "event: end"
+            yield ""
+    class Stream:
+        async def __aenter__(self): return Response()
+        async def __aexit__(self, *args): pass
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs): return Stream()
+    try:
+        bot.httpx.AsyncClient = Client
+        bot.get_setting = lambda key: settings.get(key)
+        bot.set_setting = lambda key, value: settings.__setitem__(key, str(value))
+        bot.GROQ_API_KEY = ""
+        ended = await bot.watch_live_match(SimpleNamespace(bot=Sender()), None,
+                                           {"match_id": 123456, "players": [{"account_id": 1139961687}]},
+                                           announce=False)
+        assert ended is True
+        assert len(sent) == 1 and "K/D/A: 2/0/1" in sent[0], sent
+        assert sent[0].count("ПЕТЕК") == 1 and "Время матча" in sent[0], sent
+    finally:
+        bot.httpx.AsyncClient = old_async_client
+        bot.get_setting, bot.set_setting, bot.GROQ_API_KEY = old_get, old_set, old_key
+
+
+async def test_panel_transitions():
+    old_keyboard, old_media, old_set, old_home = bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text
+    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review")}
+    saved = {}
+    bot.panel_keyboard = lambda: "keyboard"
+    bot.set_setting = lambda key, value: saved.__setitem__(key, str(value))
+    bot.panel_home_text = lambda: "HOME VIEW"
+    class Media:
+        def __init__(self, **kwargs): self.__dict__.update(kwargs)
+    bot.InputMediaPhoto = Media
+    async def fake_handler(name, update, context):
+        await update.effective_message.reply_text(f"VIEW {name}")
+    for name in old_handlers:
+        async def handler(update, context, _name=name): await fake_handler(_name, update, context)
+        setattr(bot, f"cmd_{name}", handler)
+    class Message:
+        chat_id = 123
+        message_id = 456
+        chat = SimpleNamespace(id=123, type="private")
+    try:
+        for action in ("home", "activity", "matches", "stats", "review", "help"):
+            captured = {}
+            class Query:
+                data = f"panel:{action}"
+                message = Message()
+                async def answer(self): pass
+                async def edit_message_media(self, **kwargs): captured.update(kwargs)
+            update = SimpleNamespace(callback_query=Query())
+            await bot.panel_callback(update, SimpleNamespace(bot=FakeBot()))
+            assert captured.get("reply_markup") == "keyboard", (action, captured)
+            assert captured.get("media") is not None, action
+            assert saved.get("panel_message_id_123") == "456"
+            assert "ИИ-чат" not in captured["media"].caption
+            if action == "home": assert "HOME VIEW" in captured["media"].caption
+            elif action == "help": assert "/review" in captured["media"].caption
+            else: assert f"VIEW {action}" in captured["media"].caption
+    finally:
+        bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text = old_keyboard, old_media, old_set, old_home
+        for name, handler in old_handlers.items(): setattr(bot, f"cmd_{name}", handler)
+
 
 async def test_group_routing():
     bot.GROQ_API_KEY = "smoke-test-key"
@@ -130,6 +471,42 @@ async def test_activity_message_has_one_subject():
     assert sent[0].count("ПЕТЕК") == 1, sent[0]
     assert "ПЕТЕК сейчас играет в Deadlock" in sent[0], sent[0]
 
+test_activity_source_precedence_and_offline_confirmation()
+async def test_activity_transition_has_one_subject():
+    sent = []
+    bot.get_setting = lambda key: "-100123" if key == "group_chat_id" else None
+    bot._read_json_setting = lambda key: {"signature": "old", "game": "Dota 2", "discord_online": True,
+                                          "voice_channel": None, "self_stream": False} if key == "activity_notified_state" else {}
+    bot.current_activity_snapshot = lambda: {
+        "game": "Deadlock", "discord_online": True, "voice_channel": None, "self_stream": False,
+        "signature": '{"game":"Deadlock","discord":true}',
+    }
+    bot._save_json_setting = lambda *args: None
+    class Sender:
+        async def send_message(self, **kwargs): sent.append(kwargs["text"])
+    await bot.notify_activity_state(SimpleNamespace(bot=Sender()), source_event="transition")
+    assert len(sent) == 1 and sent[0].count("ПЕТЕК") == 1, sent
+
+
+asyncio.run(test_active_match_lookup())
+asyncio.run(test_live_sse_stream_end_to_end())
+asyncio.run(test_panel_transitions())
+asyncio.run(test_match_result_message_name_once())
 asyncio.run(test_group_routing())
 asyncio.run(test_activity_message_has_one_subject())
-print("OK: mention routing, entity mention, no-mention silence, bare mention response, Steam IDs, active-match payload parsing, one-subject activity notification")
+asyncio.run(test_activity_transition_has_one_subject())
+
+# Premium panel navigation has no standalone AI-chat destination; AI remains mention-driven.
+panel_source = source[source.index("def panel_keyboard()"):source.index("def panel_image_for(")]
+assert "panel:chat" not in panel_source
+assert "ИИ-чат" not in panel_source
+assert "chat" not in bot.PANEL_IMAGES
+assert "WHERE steam_id IN (" in source[source.index("async def watch_live_match"):source.index("async def recently_fetched_loop")]
+home_source = source[source.index("def panel_home_text()"):source.index("def panel_image_for(")]
+assert "ИИ доступен по прямому @упоминанию" in home_source
+
+# /review fallback sends HTML as HTML, not as visible raw tags.
+review_source = source[source.index("async def cmd_review"):source.index("async def cmd_poke")]
+assert review_source.count('parse_mode="HTML"') >= 2
+
+print("OK: Telegram routing, AI mention-only behavior, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
