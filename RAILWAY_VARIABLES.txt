@@ -1,4 +1,4 @@
-ПЕТЬКА ТРЕКЕР 5.4 — ПЕРЕМЕННЫЕ RAILWAY
+ПЕТЬКА ТРЕКЕР 5.5 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
@@ -24,7 +24,7 @@ POLL_SECONDS=420
 STEAM_POLL_SECONDS=60
 ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
-LIVE_ROAST_INTERVAL_MINUTES=25
+LIVE_ROAST_INTERVAL_MINUTES=90
 
 Если LIVE_POLL_SECONDS сейчас равен 20, поменяйте только его на 15. RECENT_FETCH_POLL_SECONDS оставьте 12.
 

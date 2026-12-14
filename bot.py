@@ -30,7 +30,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "5.4"
+BOT_VERSION = "5.5"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -42,7 +42,7 @@ DISCORD_USER_ID = os.getenv("DISCORD_USER_ID", "634943723062558730").strip()
 PETEK_TG_USERNAME = os.getenv("PETEK_TG_USERNAME", "reconsc1ous").strip().lstrip("@")
 ROAST_MIN_INTERVAL_MINUTES = max(30, int(os.getenv("ROAST_MIN_INTERVAL_MINUTES", "75")))
 ROAST_MAX_INTERVAL_MINUTES = max(ROAST_MIN_INTERVAL_MINUTES, int(os.getenv("ROAST_MAX_INTERVAL_MINUTES", "110")))
-LIVE_ROAST_INTERVAL_MINUTES = max(10, int(os.getenv("LIVE_ROAST_INTERVAL_MINUTES", "25")))
+LIVE_ROAST_INTERVAL_MINUTES = max(10, int(os.getenv("LIVE_ROAST_INTERVAL_MINUTES", "90")))
 DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
 DISCORD_NOTIFY_STATUS = os.getenv("DISCORD_NOTIFY_STATUS", "true").strip().lower() in {"1", "true", "yes", "on"}
 # Public match-history endpoint: do not use force_refetch; it has a strict Steam quota.
@@ -2286,9 +2286,9 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def panel_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔴 Сейчас", callback_data="panel:activity"), InlineKeyboardButton("📊 Статистика", callback_data="panel:stats")],
-        [InlineKeyboardButton("🎯 Разбор", callback_data="panel:review"), InlineKeyboardButton("💬 Спросить ИИ", callback_data="panel:chat")],
-        [InlineKeyboardButton("🔄 Обновить", callback_data="panel:home")],
+        [InlineKeyboardButton("🔴 Сейчас", callback_data="panel:activity"), InlineKeyboardButton("🎮 Матчи", callback_data="panel:matches")],
+        [InlineKeyboardButton("📊 Статистика", callback_data="panel:stats"), InlineKeyboardButton("🎯 Разбор", callback_data="panel:review")],
+        [InlineKeyboardButton("💬 Спросить ИИ", callback_data="panel:chat"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:home")],
     ])
 
 
@@ -2402,7 +2402,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     handlers = {
-        "activity": cmd_activity, "stats": cmd_stats, "review": cmd_review,
+        "activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review,
     }
     handler = handlers.get(action)
     if handler:
@@ -2492,6 +2492,20 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(format_wr(selected_day, wins, losses, total, wr))
 
 
+async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    rows = [r for r in fetch_recent_matches(10) if r[2] in (1, 2)]
+    if not rows:
+        await update.effective_message.reply_text("🎮 <b>Последние матчи</b>\n\nВ сохранённой истории пока нет подтверждённых результатов. Как только Deadlock API передаст матчи Петьки, они появятся здесь.", parse_mode="HTML")
+        return
+    lines = ["🎮 <b>Последние матчи Петьки</b>", ""]
+    for i, row in enumerate(rows, 1):
+        result = "🏆 Победа" if row[2] == 1 else "💀 Поражение"
+        stamp = datetime.fromtimestamp(row[1], LOCAL_TZ).strftime("%d.%m · %H:%M")
+        kda = f"{row[3]}/{row[4]}/{row[5]}"
+        lines.append(f"<b>{i}.</b> {result} · <code>{kda}</code> · {duration_text(row[7])}\n   <i>{stamp} МСК · ID {html.escape(str(row[0]))}</i>")
+    await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+
+
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = [r for r in fetch_recent_matches(30) if r[2] in (1, 2)][:10]
     today = datetime.now(LOCAL_TZ).date()
@@ -2519,6 +2533,11 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     streak_label = "побед" if latest[2] == 1 else "поражений"
     week_line = f"Неделя: {wins_w}–{losses_w} · {wr_w:.0f}% WR" if total_w else "На этой неделе подтверждённых матчей пока нет."
     avg_kda = f"{kills/len(rows):.1f} / {deaths/len(rows):.1f} / {assists/len(rows):.1f}"
+    with connect_db() as conn:
+        cw, cl, career_total = conn.execute("SELECT SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END), COUNT(*) FROM matches WHERE outcome IN (1,2)").fetchone()
+    cw, cl, career_total = int(cw or 0), int(cl or 0), int(career_total or 0)
+    career_wr = (cw / career_total * 100) if career_total else 0.0
+    career_line = f"Карьера в базе: {career_total} матчей · {cw}–{cl} · {career_wr:.1f}% WR" if career_total else "Карьера: подтверждённых матчей пока нет."
     await update.effective_message.reply_text(
         "📊 <b>Статистика Петьки</b>\n\n"
         f"Последняя катка: <b>{latest_result}</b> · {latest_time}\n"
@@ -2526,7 +2545,8 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Последние 10: {wins} побед / {losses} поражений · <b>{wr:.0f}% WR</b>\n"
         f"Средний K/D/A: {avg_kda}\n"
         f"Серия: {streak} {streak_label}\n"
-        f"{week_line}\n\n"
+        f"{week_line}\n"
+        f"{career_line}\n\n"
         "Петька, цифры собраны. Оправдания — пока нет.",
         parse_mode="HTML", disable_web_page_preview=True,
     )
@@ -2762,7 +2782,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка обновления истории: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
         f"Discord: {discord_state}\n"
         f"Steam: {steam_state}; проверка каждые {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
-        f"Самостоятельные подколы: раз в {ROAST_MIN_INTERVAL_MINUTES}–{ROAST_MAX_INTERVAL_MINUTES} мин.; во время матча — раз в {LIVE_ROAST_INTERVAL_MINUTES} мин.\n"
+        f"Самостоятельные подколы: раз в {ROAST_MIN_INTERVAL_MINUTES}–{ROAST_MAX_INTERVAL_MINUTES} мин.; во время подтверждённой катки — только по важным игровым событиям.\n"
         f"Напоминание вернуться в игру: после {INACTIVITY_NUDGE_HOURS} часов без подтверждённых матчей.\n\n"
         "Важно: запуск Deadlock и найденная катка — разные состояния. Если матч не найден, это не означает, что Петька не играет."
     )
@@ -2814,9 +2834,14 @@ async def spontaneous_roast_loop(app: Application):
                 last = int(get_setting("last_spontaneous_roast_at") or now)
                 live_status = get_setting("live_stream_status") or "ожидание"
                 active = bool(get_setting("last_live_match_id")) and live_status in {"active", "pending", "retry", "connecting"}
-                interval_min = LIVE_ROAST_INTERVAL_MINUTES if active else random.randint(ROAST_MIN_INTERVAL_MINUTES, ROAST_MAX_INTERVAL_MINUTES)
+                if active:
+                    # During a confirmed match, do not send timer-based roasts.
+                    # Only meaningful live-game events may trigger commentary.
+                    await asyncio.sleep(60)
+                    continue
+                interval_min = random.randint(ROAST_MIN_INTERVAL_MINUTES, ROAST_MAX_INTERVAL_MINUTES)
                 if now - last >= interval_min * 60:
-                    await send_spontaneous_roast(app, active_match=active)
+                    await send_spontaneous_roast(app, active_match=False)
         except asyncio.CancelledError:
             raise
         except Exception:
