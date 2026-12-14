@@ -1,4 +1,4 @@
-PETEK TRACKER 6.12 — ПЕРЕМЕННЫЕ RAILWAY
+PETEK TRACKER 6.17 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
@@ -36,4 +36,8 @@ LIVE_ROAST_INTERVAL_MINUTES=90
 
 Сохраните существующий Railway Volume /data. Не очищайте SQLite и не удаляйте настройки группы/память.
 
-PETEK_EXTENDED_ACTIVITY_CONSENT=false  # optional; set true only after explicit informed consent for game/music history
+
+АКТИВНОСТЬ И ПРИВАТНОСТЬ:
+- Музыкальная активность Discord не читается и не сохраняется.
+- Переменная PETEK_EXTENDED_ACTIVITY_CONSENT больше не используется и не нужна.
+- Недавние игры Steam и наблюдаемые игровые сессии используются только для игровой статистики.

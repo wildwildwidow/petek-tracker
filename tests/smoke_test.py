@@ -14,8 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 tg = types.ModuleType("telegram")
 class _Dummy: pass
 tg.Update = _Dummy
-tg.InlineKeyboardButton = _Dummy
-tg.InlineKeyboardMarkup = _Dummy
+class _InlineButton:
+    def __init__(self, text, callback_data=None, url=None):
+        self.text, self.callback_data, self.url = text, callback_data, url
+class _InlineMarkup:
+    def __init__(self, inline_keyboard): self.inline_keyboard = inline_keyboard
+tg.InlineKeyboardButton = _InlineButton
+tg.InlineKeyboardMarkup = _InlineMarkup
 tg.BotCommand = _Dummy
 tg.InputMediaPhoto = _Dummy
 err = types.ModuleType("telegram.error")
@@ -34,6 +39,7 @@ spec = importlib.util.spec_from_file_location("petek_bot_smoke", ROOT / "bot.py"
 bot = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = bot
 spec.loader.exec_module(bot)
+REAL_SYNC_OBSERVED_ACTIVITY_SESSIONS = bot.sync_observed_activity_sessions
 
 class FakeMessage:
     def __init__(self, text, chat, user):
@@ -85,10 +91,10 @@ defined_commands = {node.name[4:] for node in module_ast.body
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("cmd_")}
 registered_commands = set(re.findall(r'CommandHandler\("([^"]+)"', source))
 assert defined_commands == registered_commands, (defined_commands - registered_commands, registered_commands - defined_commands)
-for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "music", "last", "review", "poke", "roast", "radar", "discord", "health"):
+for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "last", "review", "poke", "roast", "radar", "discord", "health"):
     assert f'CommandHandler("{command}"' in source, f"Command not registered: /{command}"
 help_source = source[source.index("async def cmd_help"):source.index("async def cmd_setgroup")]
-for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "music", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
+for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
     assert f"/{command}" in help_source, f"Help text omits /{command}"
 
 # Exercise SQLite initialization, insert, pending notification, and notification marking.
@@ -403,7 +409,7 @@ async def test_live_sse_stream_end_to_end():
 
 async def test_panel_transitions():
     old_keyboard, old_media, old_set, old_home = bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text
-    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review", "music", "health")}
+    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review", "health")}
     saved = {}
     bot.panel_keyboard = lambda active="home": "keyboard"
     bot.set_setting = lambda key, value: saved.__setitem__(key, str(value))
@@ -421,7 +427,7 @@ async def test_panel_transitions():
         message_id = 456
         chat = SimpleNamespace(id=123, type="private")
     try:
-        for action in ("home", "activity", "matches", "stats", "review", "music", "health", "help"):
+        for action in ("home", "activity", "matches", "stats", "review", "health", "help"):
             captured = {}
             class Query:
                 data = f"panel:{action}"
@@ -511,6 +517,7 @@ async def test_activity_message_has_one_subject():
         "signature": '{"game":"Deadlock","discord":true}',
     }
     bot._save_json_setting = lambda *args: None
+    bot.sync_observed_activity_sessions = lambda *args, **kwargs: None
     class Sender:
         async def send_message(self, **kwargs): sent.append(kwargs["text"])
     await bot.notify_activity_state(SimpleNamespace(bot=Sender()), source_event="smoke")
@@ -529,6 +536,7 @@ async def test_activity_transition_has_one_subject():
         "signature": '{"game":"Deadlock","discord":true}',
     }
     bot._save_json_setting = lambda *args: None
+    bot.sync_observed_activity_sessions = lambda *args, **kwargs: None
     class Sender:
         async def send_message(self, **kwargs): sent.append(kwargs["text"])
     await bot.notify_activity_state(SimpleNamespace(bot=Sender()), source_event="transition")
@@ -549,10 +557,10 @@ panel_source = source[source.index("def panel_keyboard("):source.index("def pane
 assert "panel:chat" not in panel_source
 assert "ИИ-чат" not in panel_source
 assert "chat" not in bot.PANEL_IMAGES
-assert "music" in bot.PANEL_IMAGES and "health" in bot.PANEL_IMAGES
+assert "music" not in bot.PANEL_IMAGES and "health" in bot.PANEL_IMAGES
 assert "WHERE steam_id IN (" in source[source.index("async def watch_live_match"):source.index("async def recently_fetched_loop")]
 home_source = source[source.index("def panel_home_text()"):source.index("def panel_image_for(")]
-assert "ИИ доступен по прямому @упоминанию" in home_source
+assert "личный диалог" in home_source
 
 # /review fallback sends HTML as HTML, not as visible raw tags.
 review_source = source[source.index("async def cmd_review"):source.index("async def cmd_poke")]
@@ -570,14 +578,11 @@ assert "ПОСЛЕДНИЕ СОХРАНЁННЫЕ МАТЧИ" in source
 
 print("OK: Telegram routing, AI mention-only behavior and nonresponse fallback, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
 
-# Consent-gated activity journal records game/music sessions and summarizes observed time.
+# Game-only activity journal records observed game sessions; music is never collected.
 with tempfile.TemporaryDirectory() as tmp:
+    bot.sync_observed_activity_sessions = REAL_SYNC_OBSERVED_ACTIVITY_SESSIONS
     bot.DB_PATH = str(Path(tmp) / "activity.sqlite3")
     bot.init_db()
-    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = False
-    bot.sync_observed_activity_sessions({"game": "Deadlock", "music": "Artist — Track"})
-    assert bot.observed_activity_history(30) == []
-    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = True
     bot.sync_observed_activity_sessions({"game": "Deadlock", "music": "Artist — Track"}, "test")
     with bot.connect_db() as conn:
         conn.execute("UPDATE activity_sessions SET started_at=started_at-3600")
@@ -585,9 +590,42 @@ with tempfile.TemporaryDirectory() as tmp:
     bot.sync_observed_activity_sessions({"game": "Another Game", "music": "Artist — Track"}, "test")
     history = bot.observed_activity_history(30)
     assert any(item["kind"] == "game" and item["label"] == "Deadlock" and item["seconds"] >= 3590 for item in history), history
-    assert any(item["kind"] == "music" and item["label"] == "Artist — Track" for item in history), history
-    state = {"game": "Deadlock", "music": "Artist — Track", "discord_online": True,
-             "voice_channel": None, "self_stream": False}
+    assert all(item["kind"] == "game" for item in history), history
+    state = {"game": "Deadlock", "discord_online": True, "voice_channel": None, "self_stream": False}
     rendered = bot.render_activity_summary(state)
-    assert "играет в Deadlock" in rendered and "слушает Artist — Track" in rendered
-    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = False
+    assert "играет в Deadlock" in rendered and "слушает" not in rendered
+    with bot.connect_db() as conn:
+        conn.execute("INSERT INTO activity_sessions(kind,label,started_at) VALUES('music','Legacy Track',1)")
+        conn.commit()
+    bot.init_db()
+    with bot.connect_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM activity_sessions WHERE kind='music'").fetchone()[0] == 0
+
+# The private AI deep link starts a one-to-one chat; group AI remains mention-only.
+async def test_ai_deep_link_welcome():
+    old_panel = bot.cmd_panel
+    calls = []
+    async def fake_panel(update, context): calls.append("panel")
+    class DMBot:
+        async def send_message(self, **kwargs): calls.append(kwargs)
+    bot.cmd_panel = fake_panel
+    try:
+        chat = SimpleNamespace(id=777, type="private")
+        context = SimpleNamespace(args=["ai"], bot=DMBot())
+        update = SimpleNamespace(effective_chat=chat)
+        await bot.cmd_start(update, context)
+        assert calls[0] == "panel" and calls[1]["chat_id"] == 777
+        assert "ИИ на связи" in calls[1]["text"]
+    finally:
+        bot.cmd_panel = old_panel
+asyncio.run(test_ai_deep_link_welcome())
+keyboard = bot.panel_keyboard("home")
+flat_buttons = [button for row in keyboard.inline_keyboard for button in row]
+ai_button = next(button for button in flat_buttons if button.text == "🤖 Общаться с ИИ")
+assert ai_button.url == "https://t.me/PetekTrackerBot?start=ai"
+assert all("музык" not in button.text.lower() for button in flat_buttons)
+assert "start=ai" in source and 'context.args[0].lower() == "ai"' in source
+assert 'chat.type in ("group", "supergroup")' in source
+assert "PETEK_EXTENDED_ACTIVITY_CONSENT" not in source
+assert 'CommandHandler("music"' not in source
+

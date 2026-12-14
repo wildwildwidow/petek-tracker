@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.16"
+BOT_VERSION = "6.17"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -77,6 +77,7 @@ RECENT_MATCH_EVENT = asyncio.Event()
 RECENT_FETCH_POLL_SECONDS = max(12, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "12")))
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 PANEL_IMAGE_PATH = Path(__file__).with_name("assets") / "petek_tracker_panel.jpg"
+BOT_USERNAME = "PetekTrackerBot"
 PANEL_IMAGES = {
     "home": Path(__file__).with_name("assets") / "panel_home.jpg",
     "activity": Path(__file__).with_name("assets") / "panel_activity.jpg",
@@ -85,7 +86,6 @@ PANEL_IMAGES = {
     "review": Path(__file__).with_name("assets") / "panel_review.jpg",
     "help": Path(__file__).with_name("assets") / "panel_help.jpg",
     "health": Path(__file__).with_name("assets") / "panel_health.jpg",
-    "music": Path(__file__).with_name("assets") / "panel_music.jpg",
 }
 
 try:
@@ -168,6 +168,8 @@ def init_db():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_sessions_started ON activity_sessions(started_at)")
+        # Music tracking has been retired. Remove legacy music rows while retaining game sessions.
+        conn.execute("DELETE FROM activity_sessions WHERE kind='music'")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sticker_bank (
                 file_unique_id TEXT PRIMARY KEY,
@@ -504,22 +506,21 @@ def petek_data_context():
             lines.append(f"ТЕКУЩАЯ СЕССИЯ DEADLOCK: бот непрерывно видит запуск игры уже {session_label}. Это время наблюдения ботом, не точное время запуска игры. Если история матчей отстаёт, не делай вывод, что ПЕТЕК закончил или давно не играл: матч мог ещё не попасть в историю API.")
     else:
         lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: сейчас нет свежего подтверждения игры, Discord или демонстрации. Не делай вывод об офлайне без подтверждения.")
-    if PETEK_EXTENDED_ACTIVITY_CONSENT:
-        recent_raw = _read_json_setting("steam_recent_games_json")
-        recent_games = recent_raw.get("games") or []
-        checked = int(recent_raw.get("checked_at", 0) or 0)
-        if recent_games:
-            age = max(0, now_ts - checked) if checked else None
-            lines.append("STEAM: НЕДАВНО ЗАПУСКАВШИЕСЯ ИГРЫ (публичный профиль; минуты за последние 2 недели / всего): " + "; ".join(
-                f"{g.get('name')}: {int(g.get('playtime_2weeks_minutes', 0))} / {int(g.get('playtime_forever_minutes', 0))} мин."
-                for g in recent_games[:20]
-            ) + (f". Снимок обновлён {age} сек. назад." if age is not None else "."))
-        sessions = observed_activity_history(30)
-        if sessions:
-            lines.append("НАБЛЮДАЕМАЯ ИСТОРИЯ ИГР И МУЗЫКИ ЗА 30 ДНЕЙ (по видимым Discord/Steam-событиям; длительность приблизительная, зависит от интервалов событий): " + "; ".join(
-                f"{item['kind']} «{item['label']}» — {item['seconds']//60} мин., сессий: {item['sessions']}"
-                for item in sessions[:20]
-            ))
+    recent_raw = _read_json_setting("steam_recent_games_json")
+    recent_games = recent_raw.get("games") or []
+    checked = int(recent_raw.get("checked_at", 0) or 0)
+    if recent_games:
+        age = max(0, now_ts - checked) if checked else None
+        lines.append("STEAM: НЕДАВНО ЗАПУСКАВШИЕСЯ ИГРЫ (публичный профиль; минуты за последние 2 недели / всего): " + "; ".join(
+            f"{g.get('name')}: {int(g.get('playtime_2weeks_minutes', 0))} / {int(g.get('playtime_forever_minutes', 0))} мин."
+            for g in recent_games[:20]
+        ) + (f". Снимок обновлён {age} сек. назад." if age is not None else "."))
+    sessions = observed_activity_history(30)
+    if sessions:
+        lines.append("НАБЛЮДАЕМАЯ ИСТОРИЯ ИГР ЗА 30 ДНЕЙ (по видимым Discord/Steam-событиям; длительность приблизительная): " + "; ".join(
+            f"{item['label']} — {item['seconds']//60} мин., сессий: {item['sessions']}"
+            for item in sessions[:20]
+        ))
     lines.append(f"Steam Account ID ПЕТЕК: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
     if rows:
         last = rows[0]
@@ -2229,8 +2230,6 @@ async def poll_loop(app: Application):
 # --- Public Steam presence + Discord Rich Presence integrations -----------------
 STEAM_SUMMARIES_URL = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
 STEAM_RECENT_GAMES_URL = "https://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v1/"
-# Extended game/music history is enabled only after the monitored player has explicitly agreed.
-PETEK_EXTENDED_ACTIVITY_CONSENT = os.getenv("PETEK_EXTENDED_ACTIVITY_CONSENT", "false").strip().lower() in {"1", "true", "yes", "on"}
 STEAM_STATUS_NAMES = {
     0: "офлайн", 1: "в сети", 2: "не беспокоить", 3: "нет на месте",
     4: "спит", 5: "ищет обмен", 6: "ищет игру",
@@ -2270,47 +2269,36 @@ def _read_json_setting(key):
 
 
 def sync_observed_activity_sessions(state, source="presence"):
-    """Persist game/music sessions only when the monitored player opted in to extended history."""
-    if not PETEK_EXTENDED_ACTIVITY_CONSENT:
-        return
+    """Persist only observed game sessions; music and listening activity are not collected."""
     now = int(datetime.now(timezone.utc).timestamp())
-    desired = {}
-    if state.get("game"):
-        desired["game"] = str(state["game"])[:120]
-    if state.get("music"):
-        desired["music"] = str(state["music"])[:180]
+    wanted = str(state.get("game") or "").strip()[:120] or None
     with connect_db() as conn:
-        for kind in ("game", "music"):
-            row = conn.execute(
-                "SELECT id,label FROM activity_sessions WHERE kind=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
-                (kind,),
-            ).fetchone()
-            wanted = desired.get(kind)
-            if row and row[1] == wanted:
-                continue
-            if row:
-                conn.execute("UPDATE activity_sessions SET ended_at=? WHERE id=?", (now, row[0]))
-            if wanted:
-                conn.execute(
-                    "INSERT INTO activity_sessions(kind,label,started_at,source) VALUES(?,?,?,?)",
-                    (kind, wanted, now, source[:40]),
-                )
+        row = conn.execute(
+            "SELECT id,label FROM activity_sessions WHERE kind='game' AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        if row and row[1] == wanted:
+            return
+        if row:
+            conn.execute("UPDATE activity_sessions SET ended_at=? WHERE id=?", (now, row[0]))
+        if wanted:
+            conn.execute(
+                "INSERT INTO activity_sessions(kind,label,started_at,source) VALUES('game',?,?,?)",
+                (wanted, now, source[:40]),
+            )
         conn.commit()
 
 
 def observed_activity_history(days=30):
-    """Return consented observed game/music totals; durations are estimates from presence events."""
-    if not PETEK_EXTENDED_ACTIVITY_CONSENT:
-        return []
+    """Return observed game-session totals; duration is estimated from presence events."""
     since = int(datetime.now(timezone.utc).timestamp()) - max(1, int(days)) * 86400
     now = int(datetime.now(timezone.utc).timestamp())
     with connect_db() as conn:
         rows = conn.execute(
-            "SELECT kind,label,SUM(MAX(0,COALESCE(ended_at,?)-started_at)),COUNT(*) "
-            "FROM activity_sessions WHERE started_at>=? GROUP BY kind,label ORDER BY 3 DESC LIMIT 20",
+            "SELECT label,SUM(MAX(0,COALESCE(ended_at,?)-started_at)),COUNT(*) "
+            "FROM activity_sessions WHERE kind='game' AND started_at>=? GROUP BY label ORDER BY 2 DESC LIMIT 20",
             (now, since),
         ).fetchall()
-    return [{"kind": r[0], "label": r[1], "seconds": int(r[2] or 0), "sessions": int(r[3] or 0)} for r in rows]
+    return [{"kind": "game", "label": r[0], "seconds": int(r[1] or 0), "sessions": int(r[2] or 0)} for r in rows]
 
 
 def current_activity_snapshot():
@@ -2319,8 +2307,6 @@ def current_activity_snapshot():
     state = {
         "game": None,
         "game_source": None,
-        "music": None,
-        "music_source": None,
         "discord_online": False,
         "voice_channel": None,
         "self_stream": False,
@@ -2366,20 +2352,7 @@ def current_activity_snapshot():
             name = str(activity.get("name") or "").strip()
             kind = str(activity.get("type") or "").lower()
             if presence_is_current and status not in {"offline", "invisible", "none"} and name:
-                if kind == "listening" and PETEK_EXTENDED_ACTIVITY_CONSENT:
-                    # Discord Spotify Rich Presence commonly stores track in details and artist in state.
-                    music_parts = []
-                    if activity.get("details"):
-                        music_parts.append(str(activity["details"]))
-                    if activity.get("state"):
-                        music_parts.append(str(activity["state"]))
-                    if not music_parts:
-                        music_parts.append(name)
-                    elif name.lower() not in {"spotify", "music"}:
-                        music_parts.append(name)
-                    state["music"] = " — ".join(music_parts)[:180]
-                    state["music_source"] = "Discord Rich Presence"
-                elif kind in {"playing", "streaming"}:
+                if kind in {"playing", "streaming"}:
                     # Discord is the fallback when Steam has no explicit current-game evidence.
                     if not steam_has_explicit_game and (state["game"] is None or name.lower() == "deadlock"):
                         state["game"] = name[:100]
@@ -2412,7 +2385,6 @@ def current_activity_snapshot():
         state["game"] = "Deadlock"
     state["signature"] = json.dumps({
         "game": state["game"],
-        "music": state["music"],
         "discord": state["discord_online"],
         "voice": state["voice_channel"],
         "stream": state["self_stream"],
@@ -2454,8 +2426,6 @@ def render_activity_summary(state=None):
     parts = []
     if state.get("game"):
         parts.append(f"играет в {state['game']}")
-    if state.get("music"):
-        parts.append(f"слушает {state['music']}")
     if state.get("discord_online"):
         parts.append("находится в Discord")
     if state.get("voice_channel"):
@@ -2483,21 +2453,19 @@ async def notify_activity_state(app: Application, source_event="activity", allow
     summary = render_activity_summary(state)
     old_stream = bool(previous.get("self_stream"))
     old_game = previous.get("game")
-    old_music = previous.get("music")
     old_voice = previous.get("voice_channel")
     old_discord = bool(previous.get("discord_online"))
     new_stream = bool(state.get("self_stream"))
     new_game = state.get("game")
-    new_music = state.get("music")
     new_voice = state.get("voice_channel")
     new_discord = bool(state.get("discord_online"))
 
     # If only the Discord online/offline badge changed, allow the owner to suppress it.
-    only_status_change = (old_discord != new_discord and old_game == new_game and old_music == new_music and
+    only_status_change = (old_discord != new_discord and old_game == new_game and
                           old_voice == new_voice and old_stream == new_stream)
     if only_status_change and not DISCORD_NOTIFY_STATUS:
         _save_json_setting("activity_notified_state", {
-            "signature": signature, "game": new_game, "music": new_music, "discord_online": new_discord,
+            "signature": signature, "game": new_game, "discord_online": new_discord,
             "voice_channel": new_voice, "self_stream": new_stream,
             "updated_at": int(datetime.now(timezone.utc).timestamp()), "source_event": source_event,
         })
@@ -2512,10 +2480,6 @@ async def notify_activity_state(app: Application, source_event="activity", allow
             message = f"⏹ Игра {old_game} завершена.\n" + summary
         elif old_game and new_game and old_game != new_game:
             message = f"🎮 Игра изменена: теперь {new_game}.\n" + summary
-        elif old_music and not new_music:
-            message = "🎵 Музыка больше не отображается в Discord.\n" + summary
-        elif new_music and old_music != new_music:
-            message = "🎵 " + summary
         elif old_voice and not new_voice:
             message = "🔇 Голосовой канал покинут.\n" + summary
         elif old_discord and not new_discord:
@@ -2540,7 +2504,6 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         _save_json_setting("activity_notified_state", {
             "signature": signature,
             "game": state.get("game"),
-            "music": state.get("music"),
             "discord_online": state.get("discord_online"),
             "voice_channel": state.get("voice_channel"),
             "self_stream": state.get("self_stream"),
@@ -2590,7 +2553,7 @@ async def steam_presence_loop(app: Application):
                     set_setting("steam_presence_error", "")
                     await notify_activity_state(app, source_event="steam", allow_clear=True)
                     now_ts = int(datetime.now(timezone.utc).timestamp())
-                    if PETEK_EXTENDED_ACTIVITY_CONSENT and now_ts - last_recent_games_fetch >= 900:
+                    if now_ts - last_recent_games_fetch >= 900:
                         last_recent_games_fetch = now_ts  # avoid hammering this endpoint after a failure
                         try:
                             recent_response = await client.get(
@@ -2936,24 +2899,25 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def panel_keyboard(active="home"):
-    """Semantic, section-aware navigation for the dark-violet control panel."""
+    """Deadlock-themed navigation with a direct entry to the private AI conversation."""
+    username = str(BOT_USERNAME or "PetekTrackerBot").strip().lstrip("@")
+    ai_url = f"https://t.me/{username}?start=ai"
     sections = [
-        ("home", "✦ Город"), ("activity", "◉ Сигналы"),
-        ("matches", "🏆 Матчи"), ("stats", "▥ Экономика"),
-        ("review", "⌖ Разбор"), ("music", "♫ Саундтрек"),
-        ("health", "⬡ Механизм"), ("help", "❖ Архив"),
+        ("home", "✦ Штаб"), ("activity", "◉ Активность"),
+        ("matches", "🏆 Матчи"), ("stats", "▥ Статистика"),
+        ("review", "⌖ Разбор"), ("health", "⬡ Система"),
+        ("help", "❖ Помощь"),
     ]
     buttons = {}
     for key, label in sections:
-        # The current destination is visibly marked without changing callback IDs.
         buttons[key] = InlineKeyboardButton(("🟣 " if key == active else "") + label,
                                              callback_data=f"panel:{key}")
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🤖 Общаться с ИИ", url=ai_url)],
         [buttons["home"], buttons["activity"]],
         [buttons["matches"], buttons["stats"]],
-        [buttons["review"], buttons["music"]],
-        [buttons["health"], buttons["help"]],
-        [InlineKeyboardButton("⟳ Обновить обзор", callback_data="panel:home")],
+        [buttons["review"], buttons["health"]],
+        [buttons["help"], InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
     ])
 
 
@@ -2963,7 +2927,7 @@ def panel_home_text():
     live_id = get_setting("last_live_match_id") or ""
     live_status = get_setting("live_stream_status") or "ожидание"
     if live_id and live_status in {"active", "pending", "retry", "connecting"}:
-        activity = "🟢 <b>Матч найден.</b> Проверяю доступные игровые данные."
+        activity = "🟢 <b>Матч найден.</b> Получаю игровые данные."
     elif activity_confirms_deadlock():
         activity = "🟡 <b>Deadlock запущен.</b> Ищу подтверждение конкретного матча."
     elif discord_ok:
@@ -2971,22 +2935,21 @@ def panel_home_text():
     else:
         activity = "⚪ <b>Ожидаю подтверждения активности.</b>"
     snapshot = current_activity_snapshot()
-    current_line = render_activity_summary(snapshot) or "Подтверждённой активности сейчас нет."
+    current_line = render_activity_summary(snapshot) or "Подтверждённой игровой активности сейчас нет."
     return (
-        "<b>✦ PETEK TRACKER</b>  ·  <i>DEADLOCK FIELD INTELLIGENCE</i>\n"
+        "<b>⟡ PETEK TRACKER</b>  ·  <i>DEADLOCK FIELD HQ</i>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"{activity}\n\n"
-        "<b>ГОРОД ПОД НАБЛЮДЕНИЕМ</b>\n"
+        "<b>СВОДКА</b>\n"
         f"{html.escape(current_line[:260])}\n\n"
-        "<b>КАРТА РАЗДЕЛОВ</b>\n"
-        "◉ Сигналы — где играет Петек, Steam, Discord и текущая сессия\n"
-        "🏆 Матчи — результаты, герои и история каток Deadlock\n"
-        "▥ Экономика — Souls, K/D/A, урон, темп и динамика\n"
-        "⌖ Разбор — линии, решения и подтверждённые игровые показатели\n"
-        "♫ Саундтрек — музыка и наблюдаемая история прослушивания\n"
-        "⬡ Механизм — состояние API, Steam, Discord и Ingest\n"
-        "❖ Архив — команды и полевой справочник\n"
-        "🤖 ИИ доступен по прямому @упоминанию бота — универсальный собеседник с глубоким контекстом Deadlock\n\n"
+        "<b>РАЗДЕЛЫ ШТАБА</b>\n"
+        "◉ Активность — Steam, Discord и запущенные игры\n"
+        "🏆 Матчи — результаты, герои и история Deadlock\n"
+        "▥ Статистика — Souls, K/D/A, урон и темп\n"
+        "⌖ Разбор — ошибки, сильные стороны и советы\n"
+        "⬡ Система — API, Steam, Discord и Ingest\n"
+        "❖ Помощь — команды и возможности\n\n"
+        "🤖 <b>ИИ-собеседник</b> — нажми кнопку выше, чтобы открыть личный диалог.\n\n"
         f"<i>{now} · {html.escape(TIMEZONE_NAME)} · v{BOT_VERSION}</i>"
     )
 
@@ -3098,7 +3061,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/stats — сводка · /career — вся сохранённая история\n"
             "/weekly — итоги недели · /wr [дата] — винрейт за день\n\n"
             "<b>Сигналы и механизмы</b>\n"
-            "/activity — текущая активность · /radar — все источники · /music — музыкальная история\n"
+            "/activity — текущая игровая активность · /radar — все источники\n"
             "/discord — состояние Discord · /health — диагностика\n"
             "/setgroup — подключить группу · /poke — позвать в игру · /roast — подколка\n"
             "/ai — проверить Groq · /forgetai — очистить контекст\n\n"
@@ -3106,7 +3069,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Обычная переписка и ответы на сообщения бота без @ не запускают ИИ."
         )
     else:
-        handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review, "music": cmd_music, "health": cmd_health}
+        handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review, "health": cmd_health}
         handler = handlers.get(action)
         if handler is None:
             text = "<b>Раздел не найден.</b> Нажми «Обзор» и попробуй снова."
@@ -3154,6 +3117,14 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await cmd_panel(update, context)
+    if context.args and context.args[0].lower() == "ai" and update.effective_chat and update.effective_chat.type == "private":
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=("🤖 <b>ИИ на связи.</b>\n\n"
+                  "Можешь спрашивать о чём угодно. По Deadlock я дополнительно использую доступную историю матчей, статистику и игровые сигналы ПЕТЕК.\n\n"
+                  "Просто напиши сообщение сюда. Чтобы вернуться к панели, отправь /panel."),
+            parse_mode="HTML",
+        )
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3164,7 +3135,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/panel — панель · /matches — матчи · /last — последний результат\n"
         "/stats — статистика · /career — история · /weekly — неделя\n"
         "/wr [дата] — винрейт · /review — подробный разбор\n"
-        "/activity — активность · /music — музыка · /radar — источники · /discord — Discord\n"
+        "/activity — игровая активность · /radar — источники · /discord — Discord\n"
         "/health — диагностика · /setgroup — подключить группу\n"
         "/poke — позвать в игру · /roast — подколка\n"
         "/ai — проверить Groq · /forgetai — очистить контекст\n\n"
@@ -3376,31 +3347,6 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(f"Сейчас активная игра не подтверждена. Последний сохранённый матч начался примерно {hours} ч. назад.")
     else:
         await update.effective_message.reply_text(f"Сейчас активная игра не подтверждена. Последний сохранённый матч был примерно {hours // 24} дн. назад.")
-
-
-async def cmd_music(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show currently observable music and consented listening history."""
-    state = current_activity_snapshot()
-    current_track = state.get("music")
-    current = (f"🎧 Сейчас слушает: {html.escape(str(current_track))}" if current_track
-               else "🎧 Сейчас музыкальный трек не отображается в доступных источниках.")
-    history = [item for item in observed_activity_history(30) if item.get("kind") == "music"]
-    if not PETEK_EXTENDED_ACTIVITY_CONSENT:
-        history_text = "История прослушивания не сохраняется: расширенная история выключена до согласия ПЕТЕК."
-    elif not history:
-        history_text = "За последние 30 дней сохранённых музыкальных сессий пока нет."
-    else:
-        lines = []
-        for item in history[:10]:
-            seconds = max(0, int(item.get("seconds") or 0))
-            duration = f"{seconds // 3600} ч. {(seconds % 3600) // 60} мин." if seconds >= 3600 else f"{seconds // 60} мин."
-            lines.append(f"• {html.escape(str(item.get('label') or 'Неизвестный трек'))} — {duration} · {item.get('sessions', 0)} сесс.")
-        history_text = "<b>Чаще всего за 30 дней</b>\n" + "\n".join(lines)
-    await update.effective_message.reply_text(
-        "<b>♫ МУЗЫКАЛЬНЫЙ ПРОФИЛЬ</b>\n\n" + current + "\n\n" + history_text +
-        "\n\n<i>Данные доступны только если Discord показывает Rich Presence; время прослушивания приблизительное.</i>",
-        parse_mode="HTML",
-    )
 
 
 async def cmd_last(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3900,13 +3846,16 @@ async def weekly_report_loop(app: Application):
 
 
 async def post_init(app: Application):
+    global BOT_USERNAME
     init_db()
     try:
         me = await app.bot.get_me()
-        app.bot_data["bot_username"] = (me.username or "PetekTrackerBot").lstrip("@")
+        BOT_USERNAME = (me.username or "PetekTrackerBot").lstrip("@")
+        app.bot_data["bot_username"] = BOT_USERNAME
         log.info("Telegram AI mention routing initialized for @%s (id=%s)", app.bot_data["bot_username"], me.id)
     except Exception:
-        app.bot_data["bot_username"] = "PetekTrackerBot"
+        BOT_USERNAME = "PetekTrackerBot"
+        app.bot_data["bot_username"] = BOT_USERNAME
         log.exception("Не удалось получить username бота; использую @PetekTrackerBot как резерв")
     try:
         await app.bot.set_my_commands([
@@ -3964,7 +3913,6 @@ def main():
     app.add_handler(CommandHandler("weekly", cmd_weekly))
     app.add_handler(CommandHandler("wr", cmd_wr))
     app.add_handler(CommandHandler("activity", cmd_activity))
-    app.add_handler(CommandHandler("music", cmd_music))
     app.add_handler(CommandHandler("last", cmd_last))
     app.add_handler(CommandHandler("review", cmd_review))
     app.add_handler(CommandHandler("poke", cmd_poke))
