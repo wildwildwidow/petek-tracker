@@ -1,14 +1,31 @@
-PETEK TRACKER 4.14 — НАСТРОЙКИ RAILWAY
+ТРЕКЕР ПЕТЬКИ 5.0 — ПЕРЕМЕННЫЕ RAILWAY
 
-Существующие переменные не удаляйте. Основная модель: GROQ_MODEL=openai/gpt-oss-120b.
-Обязательно: BOT_TOKEN, GROQ_API_KEY. Для Discord: DISCORD_BOT_TOKEN, DISCORD_USER_ID.
-Для истории: DEADLOCK_ACCOUNT_ID=1139961687. TIMEZONE=Europe/Moscow. DATABASE_PATH=/data/petek_tracker.sqlite3.
-Сохраните существующий Railway Volume /data. Не создавайте новый пустой Volume и не удаляйте текущий.
+Не удаляйте уже существующие переменные. Секреты не отправляйте в чат и не добавляйте в GitHub.
 
-ПАНЕЛЬ: /panel — создать или обновить одну панель в чате. Бот пытается закрепить её автоматически; для этого в группе нужны права администратора и «Закреплять сообщения». Повторный /panel редактирует сохранённую панель, а не плодит новые.
+Обязательно:
+BOT_TOKEN — токен Telegram-бота.
+GROQ_API_KEY — ключ Groq.
 
-ИИ В ГРУППЕ: выполните /setgroup в нужной группе. В BotFather: /setprivacy → выберите бота → Disable; затем удалите бота из группы и добавьте обратно. Для кнопок и закрепления выдайте права администратора или как минимум право закреплять сообщения.
+Discord:
+DISCORD_BOT_TOKEN — токен Discord-бота.
+DISCORD_USER_ID=634943723062558730
 
-Если ИИ не отвечает: выполните /ai в личке и /ai в группе; затем /health. Ошибка Groq будет записана в Railway Logs без публикации API-ключа. Steam API key необязателен.
+Deadlock:
+DEADLOCK_ACCOUNT_ID=1139961687
+TIMEZONE=Europe/Moscow
+DATABASE_PATH=/data/petek_tracker.sqlite3
+GROQ_MODEL=openai/gpt-oss-120b
 
-ТРОЛЛИНГ 4.16 (необязательно): ROAST_MIN_INTERVAL_MINUTES=75; ROAST_MAX_INTERVAL_MINUTES=110; LIVE_ROAST_INTERVAL_MINUTES=25. Команда /roast запускает реплику немедленно.
+Рекомендуемые интервалы (необязательно; такие значения уже используются по умолчанию):
+LIVE_POLL_SECONDS=15
+ACTIVE_FALLBACK_POLL_SECONDS=45
+RECENT_FETCH_POLL_SECONDS=30
+POLL_SECONDS=420
+STEAM_POLL_SECONDS=45
+ROAST_MIN_INTERVAL_MINUTES=75
+ROAST_MAX_INTERVAL_MINUTES=110
+LIVE_ROAST_INTERVAL_MINUTES=25
+
+Steam API Key необязателен. Поскольку игровая активность Петьки в Steam скрыта, Discord остаётся основным источником подтверждения запуска Deadlock.
+
+ВАЖНО: не удаляйте Railway Volume /data. Без него пропадёт локальная база с историей матчей, настройками и памятью бота.
