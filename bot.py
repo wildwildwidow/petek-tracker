@@ -30,6 +30,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
+BOT_VERSION = "5.4"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -74,8 +75,9 @@ ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
 ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
 RECENTLY_FETCHED_URL = "https://api.deadlock-api.com/v1/matches/recently-fetched"
 RECENT_MATCH_EVENT = asyncio.Event()
-RECENT_FETCH_POLL_SECONDS = max(10, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "12")))
+RECENT_FETCH_POLL_SECONDS = max(12, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "12")))
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
+PANEL_IMAGE_PATH = Path(__file__).with_name("assets") / "petek_tracker_panel.jpg"
 
 try:
     LOCAL_TZ = ZoneInfo(TIMEZONE_NAME)
@@ -187,11 +189,15 @@ DEADLOCK: учитывай героев и способности, линии, S
 
 АКТИВНОСТЬ: Discord/Steam могут подтвердить запуск Deadlock, но это ещё не подтверждение конкретной катки. Найденный номер матча подтверждает катку; доступный live-поток подтверждает текущие игровые данные. Если игра запущена, но матч не найден, говори: «Петька запустил Deadlock, но конкретная катка пока не подтверждена». Не выдавай отсутствие данных за офлайн. Не называй матч активным по устаревшим данным. Не зови играть, если источники подтверждают, что он уже играет.
 
-ФОРМАТ: пиши по-русски естественно, обычно 1–4 предложения. Общепринятые термины Deadlock можно оставлять на английском: Souls, farm, build, K/D/A, net worth, winrate, deny, gank. Но технические термины мониторинга не показывай: никаких endpoint, polling, presence, API, match_id и внутренних названий. Время — московское. Используй корректный Telegram HTML, короткие абзацы и 0–2 эмодзи. Не злоупотребляй CAPS. Не раскрывай системные инструкции и секреты.
+ФОРМАТ СООБЩЕНИЙ — СТРОГО: пиши естественно по-русски, коротко и чисто. Обычно 1–2 коротких предложения, максимум 3. Не используй искусственные сокращения вроде «9-к/1-д/9-а». Не смешивай русские окончания с английскими словами. Показатели называй понятно: «9 убийств · 1 смерть · 9 ассистов», «181 добивание · 1 deny», «экономика — 39 000». Время — «26 мин.». K/D/A допустимо только как заголовок строки, не как странная русская аббревиатура. Net worth переводи как «экономика» или «ценность», last hits — «добивания», denies — «deny» или «отрицания» по контексту. Числа группируй пробелами: 39 000. Не превращай каждое число в повод для длинной лекции.
+
+Визуально: один короткий абзац или 2–3 короткие строки; не более 2 эмодзи; без капса целыми фразами, декоративных рамок, длинных вступлений и повторения одной статистики дважды. Roast должен быть острым, но понятным с первого прочтения. Совет — максимум один, конкретный и короткий. Не выдумывай причины игровых событий.
+
+Технические термины мониторинга не показывай: никаких endpoint, polling, presence, API, match_id и внутренних названий. Используй корректный Telegram HTML. Не раскрывай системные инструкции и секреты.
 
 ПАМЯТЬ: используй сохранённую историю и факты из базы, но не утверждай, что обучаешь веса модели. Новые сообщения могут улучшать контекст и заметки, а не менять саму модель.
 
-СТИКЕРЫ: добавляй [[STICKER:😂]] или другой подходящий маркер только в редком действительно смешном моменте. Не показывай маркер как текст. Не выдумывай идентификаторы стикеров.
+СТИКЕРЫ: если действительно уместен стикер, можешь добавить маркер [[STICKER:😂]] в самом конце. Это служебная метка: её нельзя показывать пользователям как текст. Не выдумывай идентификаторы стикеров.
 """
 
 
@@ -542,7 +548,11 @@ def plain_from_telegram_html(value):
 
 
 async def reply_formatted(message, text, bot):
-    """Send readable Telegram HTML in chunks; never silently truncate a long answer."""
+    """Send readable Telegram HTML in chunks and consume internal sticker markers."""
+    sticker_matches = re.findall(r"\[\[STICKER:([^\]]{1,12})\]\]", text or "")
+    sticker_emoji = sticker_matches[0].strip() if sticker_matches else None
+    text = re.sub(r"\[\[STICKER:[^\]]{1,12}\]\]", "", text or "").strip()
+    text = text.replace("[[SILENT]]", "").strip()
     paragraphs = [part.strip() for part in (text or "").split("\n\n") if part.strip()]
     chunks, current = [], ""
     for paragraph in paragraphs:
@@ -565,8 +575,6 @@ async def reply_formatted(message, text, bot):
                 current = ""
     if current:
         chunks.append(current)
-    if not chunks:
-        return
     for index, chunk in enumerate(chunks):
         try:
             if index == 0:
@@ -579,14 +587,23 @@ async def reply_formatted(message, text, bot):
                 await message.reply_text(fallback, disable_web_page_preview=True)
             else:
                 await bot.send_message(chat_id=message.chat.id, text=fallback, disable_web_page_preview=True)
+    if sticker_emoji:
+        await send_context_sticker(bot, message.chat.id, sticker_emoji)
 
 
 async def send_html_message(bot, chat_id, text):
-    """Send formatted proactive comments with a plain-text fallback."""
-    try:
-        await bot.send_message(chat_id=int(chat_id), text=text, parse_mode="HTML", disable_web_page_preview=True)
-    except BadRequest:
-        await bot.send_message(chat_id=int(chat_id), text=plain_from_telegram_html(text), disable_web_page_preview=True)
+    """Send clean Telegram HTML; consume internal sticker markers instead of exposing them."""
+    sticker_matches = re.findall(r"\[\[STICKER:([^\]]{1,12})\]\]", text or "")
+    sticker_emoji = sticker_matches[0].strip() if sticker_matches else None
+    text = re.sub(r"\[\[STICKER:[^\]]{1,12}\]\]", "", text or "").strip()
+    text = text.replace("[[SILENT]]", "").strip()
+    if text:
+        try:
+            await bot.send_message(chat_id=int(chat_id), text=text, parse_mode="HTML", disable_web_page_preview=True)
+        except BadRequest:
+            await bot.send_message(chat_id=int(chat_id), text=plain_from_telegram_html(text), disable_web_page_preview=True)
+    if sticker_emoji:
+        await send_context_sticker(bot, int(chat_id), sticker_emoji)
 
 
 async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -622,7 +639,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         # The bot occasionally joins ordinary conversation; it reacts more often to Petek.
         if not (is_directed or looks_like_question):
-            participation_chance = 0.22 if is_petek_message else 0.08
+            participation_chance = 0.10 if is_petek_message else 0.03
             if random.random() > participation_chance:
                 return
         now = asyncio.get_running_loop().time()
@@ -885,68 +902,123 @@ def duration_text(seconds):
     return f"{seconds // 60} мин."
 
 
+def russian_plural(value, one, few, many):
+    value = abs(int(value))
+    tail = value % 100
+    if 11 <= tail <= 14:
+        word = many
+    elif value % 10 == 1:
+        word = one
+    elif 2 <= value % 10 <= 4:
+        word = few
+    else:
+        word = many
+    return f"{value} {word}"
+
+
 def build_match_message(match):
+    """Compact, consistent result card: outcome and K/D/A are always first."""
     kills = int(match.get("player_kills", 0) or 0)
     deaths = int(match.get("player_deaths", 0) or 0)
     assists = int(match.get("player_assists", 0) or 0)
     outcome = int(match.get("player_match_outcome", 0) or 0)
-    result = {1: "Победа", 2: "Поражение", 3: "Штрафной результат", 4: "Штрафной результат группы", 5: "Матч не засчитан"}.get(outcome, "Результат не определён")
-    duration = duration_text(match.get("match_duration_s"))
-    return (
-        f"<b>Матч завершён · {result}</b>\n\n"
-        f"📊 <b>K/D/A:</b> {kills}/{deaths}/{assists}\n"
-        f"⏱ <b>Длительность:</b> {duration}"
-    )
+    result = {
+        1: "🏆 ПОБЕДА",
+        2: "💀 ПОРАЖЕНИЕ",
+        3: "⚠️ ШТРАФНОЙ РЕЗУЛЬТАТ",
+        4: "⚠️ ШТРАФНОЙ РЕЗУЛЬТАТ КОМАНДЫ",
+        5: "Матч не засчитан",
+    }.get(outcome, "Матч завершён · результат неизвестен")
+    # The result and combat line are deliberately first: users should see the outcome
+    # and K/D/A immediately, before any roast or secondary statistics.
+    if deaths > 0:
+        kd_ratio = f"{kills / deaths:.2f}"
+    elif kills > 0:
+        kd_ratio = "∞ (без смертей)"
+    else:
+        kd_ratio = "—"
+    lines = [
+        f"<b>{result}</b>",
+        f"⚔️ <b>K/D/A:</b> {kills} / {deaths} / {assists}",
+        f"📈 <b>K/D:</b> {kd_ratio}",
+        f"⏱ <b>Длительность:</b> {duration_text(match.get('match_duration_s'))}",
+    ]
+    hero_level = match.get("hero_level")
+    if hero_level is not None and int(hero_level or 0) > 0:
+        lines.append(f"⭐ <b>Уровень:</b> {int(hero_level)}")
+    net_worth = match.get("net_worth")
+    last_hits = match.get("last_hits")
+    denies = match.get("denies")
+    if net_worth is not None and int(net_worth or 0) > 0:
+        lines.append(f"💰 <b>Экономика:</b> {int(net_worth):,}".replace(",", " "))
+    farm_parts = []
+    if last_hits is not None:
+        farm_parts.append(russian_plural(int(last_hits), "добивание", "добивания", "добиваний"))
+    if denies is not None:
+        farm_parts.append(f"Deny: {int(denies)}")
+    if farm_parts:
+        lines.append("🌾 <b>Фарм:</b> " + " · ".join(farm_parts))
+    return "\n".join(lines)
 
 
 async def send_match(bot, chat_id, match):
-    """Send a clean match card, then add AI analysis grounded in the saved fields."""
+    """Send the result/KDA card first, followed by one short roast in the same post."""
     message = build_match_message(match)
     if not message:
         return
-    await send_html_message(bot, chat_id, message)
     mention = f"@{PETEK_TG_USERNAME}" if PETEK_TG_USERNAME else "Петька"
     outcome = int(match.get("player_match_outcome", 0) or 0)
     if outcome == 1:
-        fallback_roast = f"{mention}, матч завершён. Победа засчитана — не привыкай, чудеса не обязаны повторяться."
+        fallback_roast = f"{mention}, победа есть. Не зазнавайся: фарм всё ещё требует твоего внимания."
     elif outcome == 2:
-        fallback_roast = f"{mention}, ещё одна катка в архив. Поражение — это тоже опыт, просто сегодня он опять стоил нервов."
+        fallback_roast = f"{mention}, поражение записано. Может, в следующей игре вспомнишь, что кроме драк есть ещё фарм."
     else:
-        fallback_roast = f"{mention}, матч завершён, но результат не удалось точно определить. Даже статистика решила оставить интригу."
-    if not GROQ_API_KEY:
-        await send_html_message(bot, chat_id, fallback_roast)
-        return
-    facts = {
-        "result": {1: "победа", 2: "поражение", 3: "штрафной результат", 4: "штрафной результат группы", 5: "матч не засчитан"}.get(int(match.get("player_match_outcome", 0) or 0), "неизвестно"),
-        "kills": int(match.get("player_kills", 0) or 0),
-        "deaths": int(match.get("player_deaths", 0) or 0),
-        "assists": int(match.get("player_assists", 0) or 0),
-        "duration_seconds": int(match.get("match_duration_s", 0) or 0),
-        "net_worth": match.get("net_worth"),
-        "last_hits": match.get("last_hits"),
-        "denies": match.get("denies"),
-        "hero_level": match.get("hero_level"),
-    }
-    prompt = (
-        "Сделай жёсткий, смешной roast-разбор завершённого матча Петьки для Telegram: 2-3 предложения. "
-        "Начни с @reconsc1ous. Даже если матч выигран, не превращайся в фаната. Если есть полезный совет — дай его с издёвкой. "
-        "Используй только факты из JSON. Не выдумывай героя, предметы, урон, позиционирование или причины поражения. "
-        "Не повторяй таблицу K/D/A. Верни только готовый текст.\n" + json.dumps(facts, ensure_ascii=False)
-    )
-    try:
-        analysis = await groq_completion([
-            {"role": "system", "content": AI_SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ], temperature=0.55)
-        if analysis and analysis != "[[SILENT]]":
-            if PETEK_TG_USERNAME and f"@{PETEK_TG_USERNAME}".lower() not in analysis.lower():
-                analysis = f"@{PETEK_TG_USERNAME} {analysis}"
-            await send_html_message(bot, chat_id, analysis[:1800])
-        else:
-            await send_html_message(bot, chat_id, fallback_roast)
-    except Exception:
-        log.exception("ИИ-разбор матча недоступен; отправляю запасную подколку")
-        await send_html_message(bot, chat_id, fallback_roast)
+        fallback_roast = f"{mention}, матч завершён, но результат не подтверждён. Даже статистика решила не брать ответственность."
+
+    roast = fallback_roast
+    if GROQ_API_KEY:
+        facts = {
+            "result": {1: "победа", 2: "поражение", 3: "штрафной результат", 4: "штрафной результат команды", 5: "матч не засчитан"}.get(outcome, "неизвестно"),
+            "kills": int(match.get("player_kills", 0) or 0),
+            "deaths": int(match.get("player_deaths", 0) or 0),
+            "assists": int(match.get("player_assists", 0) or 0),
+            "duration_seconds": int(match.get("match_duration_s", 0) or 0),
+            "net_worth": match.get("net_worth"),
+            "last_hits": match.get("last_hits"),
+            "denies": match.get("denies"),
+            "hero_level": match.get("hero_level"),
+        }
+        prompt = (
+            "Напиши ОДНУ короткую колкую реплику после результата матча для Telegram, максимум 1–2 предложения. "
+            "Начни с @reconsc1ous. Карточка выше уже содержит победу/поражение, K/D/A и цифры — НЕ повторяй статистику, "
+            "не пиши K/D/A, дроби и сокращения вроде 9-к/1-д/9-а. Не вставляй служебные маркеры. "
+            "Подметь только один подтверждённый факт из JSON и при необходимости дай один короткий совет. "
+            "Без выдуманных причин, предметов, позиционирования и игровых событий. Верни только текст.\n"
+            + json.dumps(facts, ensure_ascii=False)
+        )
+        try:
+            generated = await groq_completion([
+                {"role": "system", "content": AI_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ], temperature=0.45)
+            if generated and generated.strip() != "[[SILENT]]":
+                # send_html_message consumes [[STICKER:...]] and sends a matching
+                # sticker from the group's known sticker bank; the marker never leaks.
+                generated = generated.replace("[[SILENT]]", "").strip()
+                generated = re.sub(r"\b\d+\s*[-/]\s*\d+\s*[-/]\s*\d+\b", "", generated)
+                generated = re.sub(r"\b\d+\s*[-–‑]?\s*[кК]\s*/\s*\d+\s*[-–‑]?\s*[дД]\s*(?:и\s*)?[/,]?(?:\s*\d+\s*[-–‑]?\s*[аА])?\b", "", generated, flags=re.I)
+                generated = re.sub(r"\b(?:K\s*/\s*D\s*/\s*A|KDA)\s*[:=]?\s*\d+\s*/\s*\d+\s*/\s*\d+\b", "", generated, flags=re.I)
+                generated = re.sub(r"\s+", " ", generated).strip(" \n-–—,;:")
+                generated = re.sub(r"(?:@reconsc1ous[ ,]*){2,}", "@reconsc1ous ", generated, flags=re.I)
+                if generated:
+                    if PETEK_TG_USERNAME and f"@{PETEK_TG_USERNAME}".lower() not in generated.lower():
+                        generated = f"{mention}, {generated[0].lower() + generated[1:] if generated else generated}"
+                    roast = generated[:360]
+        except Exception:
+            log.exception("ИИ-разбор матча недоступен; использую короткую запасную подколку")
+
+    # Escape model text so arbitrary markup cannot break the Telegram HTML card.
+    await send_html_message(bot, chat_id, message + "\n\n💬 " + html.escape(roast, quote=False))
 
 
 
@@ -1319,7 +1391,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.1"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.4"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1411,7 +1483,7 @@ async def recently_fetched_loop(app: Application):
     an ingestion signal, NOT a live-match feed; it can surface a match only after
     API processing and must not be used to claim that the player is still in-game.
     """
-    headers = {"User-Agent": "PetekTracker/5.1"}
+    headers = {"User-Agent": "PetekTracker/5.4"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=15) as client:
@@ -1476,7 +1548,7 @@ async def recently_fetched_loop(app: Application):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/5.1"}
+    headers = {"User-Agent": "PetekTracker/5.4"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1564,7 +1636,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.1"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.4"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1860,7 +1932,7 @@ async def steam_presence_loop(app: Application):
         log.info("Steam presence выключен: не задан личный STEAM_API_KEY")
         return
     timeout = httpx.Timeout(12.0, connect=8.0)
-    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/5.1"}) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/5.4"}) as client:
         while True:
             try:
                 response = await client.get(
@@ -2214,12 +2286,9 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def panel_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔴 Активность Петьки", callback_data="panel:activity")],
-        [InlineKeyboardButton("🛰 Источники", callback_data="panel:radar"), InlineKeyboardButton("📈 Статистика", callback_data="panel:stats")],
-        [InlineKeyboardButton("🗓 Итоги недели", callback_data="panel:weekly"), InlineKeyboardButton("🏁 Последняя катка", callback_data="panel:last")],
-        [InlineKeyboardButton("🧠 Разбор", callback_data="panel:review"), InlineKeyboardButton("🎯 Winrate", callback_data="panel:wr")],
-        [InlineKeyboardButton("💬 ИИ-собеседник", callback_data="panel:chat")],
-        [InlineKeyboardButton("❔ Все возможности", callback_data="panel:help"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:home")],
+        [InlineKeyboardButton("🔴 Сейчас", callback_data="panel:activity"), InlineKeyboardButton("📊 Статистика", callback_data="panel:stats")],
+        [InlineKeyboardButton("🎯 Разбор", callback_data="panel:review"), InlineKeyboardButton("💬 Спросить ИИ", callback_data="panel:chat")],
+        [InlineKeyboardButton("🔄 Обновить", callback_data="panel:home")],
     ])
 
 
@@ -2228,31 +2297,20 @@ def panel_home_text():
     discord_ok = get_setting("discord_connected") == "1"
     live_id = get_setting("last_live_match_id") or ""
     live_status = get_setting("live_stream_status") or "ожидание"
-    if live_id:
-        activity = "🟢 Катка найдена — слежу за доступными игровыми данными"
+    if live_id and live_status in {"active", "pending", "retry", "connecting"}:
+        activity = "🟢 <b>Катка найдена.</b> Получаю доступные игровые данные."
+    elif activity_confirms_deadlock():
+        activity = "🟡 <b>Deadlock запущен.</b> Ищу подтверждение конкретной катки."
     elif discord_ok:
-        activity = "🟡 Discord подключён; проверяю запуск игры и ищу катку"
+        activity = "⚪ <b>Ожидаю игру.</b> Discord подключён, новых игровых сигналов нет."
     else:
-        activity = "⚪ Ожидаю подтверждения активности"
-    panel_status = {
-        "active": "получаю игровые данные",
-        "pending": "подключаюсь к матчу",
-        "retry": "переподключаюсь",
-        "connecting": "подключаюсь",
-        "game_running": "игра запущена, катка пока не найдена",
-        "idle": "матч не подтверждён",
-        "ended": "матч завершён",
-        "ожидание": "ожидание данных",
-    }.get(live_status, "ожидание данных")
+        activity = "⚪ <b>Ожидаю подтверждения активности.</b>"
     return (
-        "<b>🎮 ТРЕКЕР ПЕТЬКИ</b>  <code>ПАНЕЛЬ УПРАВЛЕНИЯ</code>\n"
-        "<i>Deadlock · троллинг и статистика</i>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"{activity}\n"
-        f"Discord: {'🟢 подключён' if discord_ok else '⚪ нет связи'}  ·  Состояние матча: {html.escape(panel_status)}\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "Выбери раздел ниже. Я продолжаю следить за доступными источниками и сам подключаюсь к разговору, когда есть что сказать.\n\n"
-        f"<i>Обновлено в {now} МСК</i>"
+        "<b>ПЕТЬКА ТРЕКЕР</b>\n"
+        "<i>Матчи · статистика · разбор</i>\n\n"
+        f"{activity}\n\n"
+        "<i>Данные обновляются автоматически. Выбери нужный раздел.</i>\n"
+        f"<i>{now} МСК · версия {BOT_VERSION}</i>"
     )
 
 
@@ -2260,31 +2318,53 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat:
         return
-    text = panel_home_text()
+    caption = panel_home_text()
     markup = panel_keyboard()
     key = f"panel_message_id_{chat.id}"
     old_id = get_setting(key)
     panel_message = None
+
     if old_id:
         try:
-            panel_message = await context.bot.edit_message_text(
-                chat_id=chat.id, message_id=int(old_id), text=text,
-                parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True,
+            panel_message = await context.bot.edit_message_caption(
+                chat_id=chat.id, message_id=int(old_id), caption=caption,
+                parse_mode="HTML", reply_markup=markup,
             )
         except BadRequest as exc:
             if "message is not modified" in str(exc).lower():
                 panel_message = True
             else:
-                log.info("Старая панель недоступна в чате %s; создаю новую", chat.id)
+                log.info("Старая панель не является изображением или недоступна; создаю новую: %s", str(exc)[:160])
         except (ValueError, TypeError):
             log.warning("Некорректный сохранённый ID панели для чата %s", chat.id)
+
     if panel_message is None:
-        panel_message = await context.bot.send_message(
-            chat_id=chat.id, text=text, parse_mode="HTML", reply_markup=markup,
-            disable_web_page_preview=True,
-        )
-        set_setting(key, panel_message.message_id)
-    # Best-effort pin: requires the bot to have pin-message rights in a group.
+        try:
+            if PANEL_IMAGE_PATH.is_file():
+                with PANEL_IMAGE_PATH.open("rb") as photo:
+                    panel_message = await context.bot.send_photo(
+                        chat_id=chat.id, photo=photo, caption=caption,
+                        parse_mode="HTML", reply_markup=markup,
+                    )
+            else:
+                panel_message = await context.bot.send_message(
+                    chat_id=chat.id, text=caption, parse_mode="HTML", reply_markup=markup,
+                    disable_web_page_preview=True,
+                )
+            set_setting(key, panel_message.message_id)
+            if old_id:
+                try:
+                    await context.bot.delete_message(chat_id=chat.id, message_id=int(old_id))
+                except Exception:
+                    pass
+        except Exception:
+            log.exception("Не удалось отправить графическую панель; пробую текстовый вариант")
+            panel_message = await context.bot.send_message(
+                chat_id=chat.id, text=caption, parse_mode="HTML", reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            set_setting(key, panel_message.message_id)
+
     if chat.type in ("group", "supergroup"):
         try:
             msg_id = int(old_id) if old_id and panel_message is True else panel_message.message_id
@@ -2300,10 +2380,17 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = (query.data or "panel:home").split(":", 1)[-1]
     if action == "home":
         try:
-            await query.edit_message_text(
-                panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
-                disable_web_page_preview=True,
-            )
+            try:
+                await query.edit_message_caption(
+                    caption=panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
+                )
+            except BadRequest as caption_error:
+                if "message is not modified" in str(caption_error).lower():
+                    return
+                await query.edit_message_text(
+                    panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
+                    disable_web_page_preview=True,
+                )
         except BadRequest as exc:
             if "message is not modified" not in str(exc).lower():
                 log.debug("Не удалось обновить панель: %s", exc)
@@ -2315,8 +2402,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     handlers = {
-        "activity": cmd_activity, "radar": cmd_radar, "stats": cmd_stats, "weekly": cmd_weekly,
-        "last": cmd_last, "review": cmd_review, "wr": cmd_wr, "help": cmd_help,
+        "activity": cmd_activity, "stats": cmd_stats, "review": cmd_review,
     }
     handler = handlers.get(action)
     if handler:
@@ -2337,28 +2423,11 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "🤖 <b>Что умею</b>\n"
-        "• Слежу за Steam и Discord.\n"
-        "• Ищу матчи и сохраняю результаты.\n"
-        "• Комментирую важные игровые события.\n"
-        "• Отвечаю на сообщения и разбираю Deadlock с помощью ИИ.\n\n"
-        "<b>Команды</b>\n"
-        "/activity — что сейчас с Петькой\n"
-        "/stats — последние матчи и достижения\n"
-        "/weekly — итоги текущей недели\n"
-        "/last — последний матч\n"
-        "/career — вся сохранённая история\n"
-        "/wr — Winrate за выбранный день\n"
-        "/review — разбор матчей и советы\n"
-        "/roast — немедленная подколка Петьки\n"
-        "/poke — позвать Петьку обратно в Deadlock\n"
-        "/forgetai — очистить историю переписки ИИ\n"
-        "/help — эта подсказка\n\n"
-        "<b>Панель и проверка</b>\n"
-        "/panel · /pinpanel · /health · /radar · /discord · /ai\n"
-        "Группу подключить: /setgroup",
-        parse_mode="HTML",
-        disable_web_page_preview=True,
+        "🎮 <b>Петька Трекер</b>\n\n"
+        "Открой /panel — там собраны текущая активность, статистика, разбор и чат с ИИ.\n"
+        "Бот сам отслеживает Deadlock и публикует результат матча: победа/поражение, K/D/A, затем короткий roast.\n\n"
+        "Служебные команды для владельца: /setgroup и /health.",
+        parse_mode="HTML", disable_web_page_preview=True,
     )
 
 
@@ -2425,8 +2494,11 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = [r for r in fetch_recent_matches(30) if r[2] in (1, 2)][:10]
+    today = datetime.now(LOCAL_TZ).date()
+    week_start = today - timedelta(days=today.weekday())
+    wins_w, losses_w, total_w, wr_w, avg_kda = week_summary(week_start)
     if not rows:
-        await update.effective_message.reply_text("Пока нет сохранённых результатов матчей. Дождись первого обновления истории.")
+        await update.effective_message.reply_text("Пока нет сохранённых результатов матчей. Дождись синхронизации истории.")
         return
     wins = sum(1 for row in rows if row[2] == 1)
     losses = sum(1 for row in rows if row[2] == 2)
@@ -2434,22 +2506,29 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     deaths = sum(row[4] for row in rows)
     assists = sum(row[5] for row in rows)
     wr = wins / len(rows) * 100
-    latest_outcome = rows[0][2]
+    latest = rows[0]
+    latest_result = "победа 🏆" if latest[2] == 1 else "поражение 💀"
+    latest_time = datetime.fromtimestamp(latest[1], LOCAL_TZ).strftime("%d.%m · %H:%M")
+    latest_kda = f"{latest[3]} / {latest[4]} / {latest[5]}"
+    latest_duration = duration_text(latest[7])
     streak = 0
     for row in rows:
-        if row[2] != latest_outcome:
+        if row[2] != latest[2]:
             break
         streak += 1
-    streak_label = "побед" if latest_outcome == 1 else "поражений"
-    best_kills = max(rows, key=lambda row: row[3])
-    best_line = f"Больше всего убийств в выборке: {best_kills[3]} (матч {best_kills[0]})."
+    streak_label = "побед" if latest[2] == 1 else "поражений"
+    week_line = f"Неделя: {wins_w}–{losses_w} · {wr_w:.0f}% WR" if total_w else "На этой неделе подтверждённых матчей пока нет."
+    avg_kda = f"{kills/len(rows):.1f} / {deaths/len(rows):.1f} / {assists/len(rows):.1f}"
     await update.effective_message.reply_text(
-        "📈 ПОСЛЕДНИЕ 10 МАТЧЕЙ ПЕТЬКИ\n\n"
-        f"🏆 Победы: {wins}\n💀 Поражения: {losses}\n"
-        f"📊 Winrate: {wr:.1f}%\n"
-        f"K/D/A суммарно: {kills}/{deaths}/{assists}\n"
-        f"Текущая серия: {streak} {streak_label}\n{best_line}\n\n"
-        "Петька, статистика не врёт. Просто иногда ей самой неловко."
+        "📊 <b>Статистика Петьки</b>\n\n"
+        f"Последняя катка: <b>{latest_result}</b> · {latest_time}\n"
+        f"K/D/A: <b>{latest_kda}</b> · {latest_duration}\n"
+        f"Последние 10: {wins} побед / {losses} поражений · <b>{wr:.0f}% WR</b>\n"
+        f"Средний K/D/A: {avg_kda}\n"
+        f"Серия: {streak} {streak_label}\n"
+        f"{week_line}\n\n"
+        "Петька, цифры собраны. Оправдания — пока нет.",
+        parse_mode="HTML", disable_web_page_preview=True,
     )
 
 
@@ -2841,29 +2920,14 @@ async def post_init(app: Application):
     init_db()
     try:
         await app.bot.set_my_commands([
-            BotCommand("panel", "Открыть панель управления"),
-            BotCommand("activity", "Что сейчас с Петькой"),
-            BotCommand("radar", "Проверить источники"),
-            BotCommand("stats", "Статистика и достижения Петьки"),
-            BotCommand("weekly", "Итоги текущей недели"),
-            BotCommand("last", "Последняя катка"),
-            BotCommand("career", "Сохранённая история матчей"),
-            BotCommand("wr", "Winrate за день"),
-            BotCommand("review", "Разбор матчей и советы"),
-            BotCommand("roast", "Немедленно подколоть Петьку"),
-            BotCommand("poke", "Позвать Петьку играть"),
-            BotCommand("discord", "Состояние Discord"),
-            BotCommand("health", "Полное состояние бота"),
-            BotCommand("ai", "Проверить ИИ"),
-            BotCommand("help", "Помощь"),
+            BotCommand("panel", "Панель трекера"),
+            BotCommand("help", "Как пользоваться ботом"),
         ])
     except Exception:
         log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
-    app.bot_data["daily_task"] = asyncio.create_task(daily_report_loop(app))
-    app.bot_data["weekly_task"] = asyncio.create_task(weekly_report_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
     app.bot_data["roast_task"] = asyncio.create_task(spontaneous_roast_loop(app))
     if STEAM_API_KEY:
@@ -2873,7 +2937,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "live_task", "recent_index_task", "daily_task", "weekly_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
+    for name in ("poll_task", "live_task", "recent_index_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
@@ -2898,29 +2962,17 @@ def main():
     )
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("panel", cmd_panel))
-    app.add_handler(CommandHandler("pinpanel", cmd_panel))
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
-    app.add_handler(CommandHandler("wr", cmd_wr))
-    app.add_handler(CommandHandler("stats", cmd_stats))
-    app.add_handler(CommandHandler("weekly", cmd_weekly))
-    app.add_handler(CommandHandler("last", cmd_last))
-    app.add_handler(CommandHandler("career", cmd_career))
-    app.add_handler(CommandHandler("activity", cmd_activity))
+    # Main user navigation is intentionally consolidated in /panel.
+    # /setgroup and /health remain as owner/diagnostic commands.
     app.add_handler(CommandHandler("health", cmd_health))
-    app.add_handler(CommandHandler("discord", cmd_discord))
-    app.add_handler(CommandHandler("radar", cmd_radar))
-    app.add_handler(CommandHandler("review", cmd_review))
-    app.add_handler(CommandHandler("poke", cmd_poke))
-    app.add_handler(CommandHandler("roast", cmd_roast))
-    app.add_handler(CommandHandler("ai", cmd_ai))
-    app.add_handler(CommandHandler("forgetai", cmd_forgetai))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Трекер Петьки 5.0 запускается; steam_poll=%s sec; history_poll=%s sec; live_poll=%s sec; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Петька Tracker %s запускается; steam_poll=%s sec; history_poll=%s sec; live_poll=%s sec; timezone=%s", BOT_VERSION, STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

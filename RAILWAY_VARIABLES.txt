@@ -1,8 +1,8 @@
-ТРЕКЕР ПЕТЬКИ 5.1 — ПЕРЕМЕННЫЕ RAILWAY
+ПЕТЬКА ТРЕКЕР 5.4 — ПЕРЕМЕННЫЕ RAILWAY
 
-Не удаляйте уже существующие переменные. Секреты не отправляйте в чат и не добавляйте в GitHub.
+Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
-Обязательно:
+Обязательные:
 BOT_TOKEN — токен Telegram-бота.
 GROQ_API_KEY — ключ Groq.
 
@@ -16,16 +16,16 @@ TIMEZONE=Europe/Moscow
 DATABASE_PATH=/data/petek_tracker.sqlite3
 GROQ_MODEL=openai/gpt-oss-120b
 
-Рекомендуемые интервалы (необязательно; такие значения уже используются по умолчанию):
+Рекомендуемые интервалы:
 LIVE_POLL_SECONDS=15
 ACTIVE_FALLBACK_POLL_SECONDS=45
 RECENT_FETCH_POLL_SECONDS=12
 POLL_SECONDS=420
-STEAM_POLL_SECONDS=45
+STEAM_POLL_SECONDS=60
 ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
 LIVE_ROAST_INTERVAL_MINUTES=25
 
-Steam API Key необязателен. Поскольку игровая активность Петьки в Steam скрыта, Discord остаётся основным источником подтверждения запуска Deadlock.
+Если LIVE_POLL_SECONDS сейчас равен 20, поменяйте только его на 15. RECENT_FETCH_POLL_SECONDS оставьте 12.
 
-ВАЖНО: не удаляйте Railway Volume /data. Без него пропадёт локальная база с историей матчей, настройками и памятью бота.
+STEAM_API_KEY и DEADLOCK_API_KEY необязательны. Не удаляйте Railway Volume /data: там хранятся база, история, настройки и память бота.
