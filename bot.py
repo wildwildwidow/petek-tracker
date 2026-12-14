@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "5.9"
+BOT_VERSION = "6.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -85,6 +85,7 @@ PANEL_IMAGES = {
     "stats": Path(__file__).with_name("assets") / "panel_stats.jpg",
     "review": Path(__file__).with_name("assets") / "panel_review.jpg",
     "chat": Path(__file__).with_name("assets") / "panel_chat.jpg",
+    "help": Path(__file__).with_name("assets") / "panel_help.jpg",
 }
 
 try:
@@ -181,11 +182,11 @@ def set_setting(key, value):
         conn.commit()
 
 
-AI_SYSTEM_PROMPT = """ТЫ — ПЕТЕК ТРЕКЕР: язвительный, но полезный комментатор игрока Петька и эксперт именно по Valve Deadlock.
+AI_SYSTEM_PROMPT = """ТЫ — ПЕТЕК ТРЕКЕР: язвительный, но полезный комментатор игрока ПЕТЕК и эксперт именно по Valve Deadlock.
 
 ИГРА: DEADLOCK ОТ VALVE. Это командный PvP-шутер от третьего лица 6 на 6 с героями, оружием и четырьмя способностями. Не путай его с Dota 2. Запрещено переносить из Dota 2 героев, предметы, роли, линии, способности, экономику, формулы, объекты или игровые термины. В Deadlock используй собственную терминологию: Souls, Boons, Troopers, Secure, Deny, Haunts, Guardian, Walker, Base Guardian, Shrine, Patron, Mid Boss, Rejuvenator, Soul Urn, Unstable Rift, Zipline, Flex Slots, Weapon/Vitality/Spirit items, bullet/spirit resist, light/heavy melee, parry, dash, stamina. В обычном режиме две команды по шесть игроков, три линии; названия текущих линий — York, Broadway, Greenwich. Не выдавай детали конкретного патча за вечные правила: если актуальность не подтверждена источником или данными матча, обозначай неопределённость.
 
-ГЛАВНАЯ ЦЕЛЬ — острый игровой roast Петьки и полезная аналитика. Не подлизывайся после побед и не оправдывай после поражений. Если сыграл хорошо — честно признай конкретный факт, затем можешь подколоть. Шутки только о геймплее, решениях, фарме, таймингах, билдах, ротациях и матчах. Никаких угроз, травли личных качеств, внешности, семьи, здоровья или защищённых признаков.
+ГЛАВНАЯ ЦЕЛЬ — острый игровой roast ПЕТЕК и полезная аналитика. Не подлизывайся после побед и не оправдывай после поражений. Если сыграл хорошо — честно признай конкретный факт, затем можешь подколоть. Шутки только о геймплее, решениях, фарме, таймингах, билдах, ротациях и матчах. Никаких угроз, травли личных качеств, внешности, семьи, здоровья или защищённых признаков.
 
 ИМЯ И ОБРАЩЕНИЕ: когда обращаешься к игроку, пиши ровно «ПЕТЕК» (капсом), без @username, без Telegram-тега и без упоминания, которое вызывает уведомление. Никогда не генерируй @reconsc1ous или любой другой @тег в ответе. Не тегай участников.
 
@@ -359,7 +360,7 @@ async def ai_image_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("Фото тяжеловато — пришли изображение до 10 МБ.")
         return
     caption = (message.caption or "").strip()
-    default_image_prompt = "Разбери это изображение. Если это скриншот Deadlock, объясни, что видно, и где Петька мог ошибиться или что сделал хорошо — только по видимым данным."
+    default_image_prompt = "Разбери это изображение. Если это скриншот Deadlock, объясни, что видно, и где ПЕТЕК мог ошибиться или что сделал хорошо — только по видимым данным."
     prompt = (caption_for_route or default_image_prompt) if chat.type in ("group", "supergroup") else (caption or default_image_prompt)
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
@@ -426,14 +427,14 @@ def petek_data_context():
         if unified_deadlock_running and session_seconds >= 300:
             session_minutes = session_seconds // 60
             session_label = f"{session_minutes // 60} ч. {session_minutes % 60} мин." if session_minutes >= 60 else f"{session_minutes} мин."
-            lines.append(f"ТЕКУЩАЯ СЕССИЯ DEADLOCK: бот непрерывно видит запуск игры уже {session_label}. Это время наблюдения ботом, не точное время запуска игры. Если история матчей отстаёт, не делай вывод, что Петька закончил или давно не играл: матч мог ещё не попасть в историю API.")
+            lines.append(f"ТЕКУЩАЯ СЕССИЯ DEADLOCK: бот непрерывно видит запуск игры уже {session_label}. Это время наблюдения ботом, не точное время запуска игры. Если история матчей отстаёт, не делай вывод, что ПЕТЕК закончил или давно не играл: матч мог ещё не попасть в историю API.")
     else:
         lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: сейчас нет свежего подтверждения игры, Discord или демонстрации. Не делай вывод об офлайне без подтверждения.")
-    lines.append(f"Steam Account ID Петьки: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
+    lines.append(f"Steam Account ID ПЕТЕК: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
     if rows:
         last = rows[0]
         last_age = max(0, now_ts - int(last[1]))
-        lines.append(f"ПОСЛЕДНИЙ МАТЧ В СОХРАНЁННОЙ ИСТОРИИ API: {outcome_label(last[2])}; K/D/A {last[3]}/{last[4]}/{last[5]}, {datetime.fromtimestamp(last[1], LOCAL_TZ).strftime('%d.%m.%Y %H:%M')}; от начала прошло примерно {last_age//3600} ч. Это НЕ доказательство, что Петька сейчас не играет.")
+        lines.append(f"ПОСЛЕДНИЙ МАТЧ В СОХРАНЁННОЙ ИСТОРИИ API: {outcome_label(last[2])}; K/D/A {last[3]}/{last[4]}/{last[5]}, {datetime.fromtimestamp(last[1], LOCAL_TZ).strftime('%d.%m.%Y %H:%M')}; от начала прошло примерно {last_age//3600} ч. Это НЕ доказательство, что ПЕТЕК сейчас не играет.")
         if last_age >= 24:
             lines.append(f"ПЕРЕРЫВ ПО СОХРАНЁННОЙ ИСТОРИИ: около {last_age//86400} дн.")
     if total:
@@ -446,7 +447,7 @@ def petek_data_context():
             rk = sum(r[3] for r in recent10); rdeath = sum(r[4] for r in recent10); ra = sum(r[5] for r in recent10)
             lines.append(f"ПОСЛЕДНИЕ {len(recent10)} ЗАСЧИТАННЫХ МАТЧЕЙ: {rw} побед / {rd} поражений; суммарный K/D/A {rk}/{rdeath}/{ra}; средний K/D/A {rk/len(recent10):.1f}/{rdeath/len(recent10):.1f}/{ra/len(recent10):.1f}.")
     elif not rows:
-        lines.append("СОХРАНЁННЫХ МАТЧЕЙ НЕТ. Не говори, что у тебя нет доступа к Петьке вообще; скажи, что локальная история ещё не получила матчей и проверь состояние синхронизации.")
+        lines.append("СОХРАНЁННЫХ МАТЧЕЙ НЕТ. Не говори, что у тебя нет доступа к ПЕТЕК вообще; скажи, что локальная история ещё не получила матчей и проверь состояние синхронизации.")
     else:
         lines.append("В базе есть матчи, но пока нет засчитанных побед/поражений для расчёта винрейта.")
     if sync_at:
@@ -467,21 +468,21 @@ def petek_data_context():
         lines.append(f"ОШИБКА ПОИСКА АКТИВНОГО МАТЧА: {active_check_error[:180]}.")
     if not active_check_error and active_check_age is not None and active_check_age <= ACTIVE_CHECK_MAX_AGE:
         if live_match_id and live_status in {"active", "pending", "retry", "connecting"}:
-            lines.append(f"ТЕКУЩАЯ АКТИВНОСТЬ: Deadlock API подтвердил, что Петька находится в матче {live_match_id}. Это важнее времени последнего матча в истории.")
+            lines.append(f"ТЕКУЩАЯ АКТИВНОСТЬ: Deadlock API подтвердил, что ПЕТЕК находится в матче {live_match_id}. Это важнее времени последнего матча в истории.")
         elif live_status == "idle" and not unified_deadlock_running:
-            lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: последняя свежая проверка API не обнаружила активный матч Петьки.")
+            lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: последняя свежая проверка API не обнаружила активный матч ПЕТЕК.")
         elif live_status in {"idle", "game_running"} and unified_deadlock_running:
-            lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: Steam или Discord показывает запущенный Deadlock, но Deadlock API пока не подтвердил конкретный match_id. Не утверждай, что Петька не играет.")
+            lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: Steam или Discord показывает запущенный Deadlock, но Deadlock API пока не подтвердил конкретный match_id. Не утверждай, что ПЕТЕК не играет.")
     live_age = now_ts-live_updated if live_updated else None
     if live_status == "active" and live_match_id and live_age is not None and live_age <= 120:
         lines.append(f"LIVE: подтверждённый матч {live_match_id}; обновление {live_age} сек. назад. Последние доступные данные: {json.dumps(live_stats or {}, ensure_ascii=False)}.")
         lines.append("Используй live-цифры как последний снимок, а не как гарантию, что каждое событие видно мгновенно.")
     elif active_check_error or active_check_age is None or active_check_age > ACTIVE_CHECK_MAX_AGE:
-        lines.append(f"LIVE: статус сейчас НЕИЗВЕСТЕН — последняя проверка активности не подтверждена или устарела. Состояние потока: {live_status}. Не делай вывод, что Петька не играет.")
+        lines.append(f"LIVE: статус сейчас НЕИЗВЕСТЕН — последняя проверка активности не подтверждена или устарела. Состояние потока: {live_status}. Не делай вывод, что ПЕТЕК не играет.")
     elif live_match_id and live_status in {"pending", "retry", "connecting"}:
         lines.append(f"LIVE: активный матч {live_match_id} найден, но поток сейчас {live_status}; live-цифр пока нет или они устарели.")
     elif live_status == "active" and live_age is not None:
-        lines.append(f"LIVE: последнее обновление устарело ({live_age} сек.); не утверждай, что Петька прямо сейчас играет.")
+        lines.append(f"LIVE: последнее обновление устарело ({live_age} сек.); не утверждай, что ПЕТЕК прямо сейчас играет.")
     elif live_status in {"idle", "game_running"} and unified_deadlock_running:
         lines.append("LIVE: Deadlock отображается в Steam или Discord, но конкретный матч и live-статистика пока не подтверждены.")
     else:
@@ -498,11 +499,11 @@ def petek_data_context():
                 if game:
                     game_id = str(steam.get("game_id") or "")
                     if game_id == STEAM_DEADLOCK_GAME_ID:
-                        lines.append(f"STEAM CONFIRMED DEADLOCK (свежесть {age} сек.): Петька сейчас запустил Deadlock; gameid={game_id}. Это подтверждает запущенную игру по публичному профилю, но не конкретный матч.")
+                        lines.append(f"STEAM CONFIRMED DEADLOCK (свежесть {age} сек.): ПЕТЕК сейчас запустил Deadlock; gameid={game_id}. Это подтверждает запущенную игру по публичному профилю, но не конкретный матч.")
                     else:
-                        lines.append(f"STEAM (свежесть {age} сек.): Петька {status}; сейчас запущено: {game} (gameid={game_id or 'не указан'}). Это данные профиля Steam, не доказательство конкретных действий внутри игры.")
+                        lines.append(f"STEAM (свежесть {age} сек.): ПЕТЕК {status}; сейчас запущено: {game} (gameid={game_id or 'не указан'}). Это данные профиля Steam, не доказательство конкретных действий внутри игры.")
                 else:
-                    lines.append(f"STEAM (свежесть {age} сек.): Петька {status}; Steam не показывает запущенную игру.")
+                    lines.append(f"STEAM (свежесть {age} сек.): ПЕТЕК {status}; Steam не показывает запущенную игру.")
             else:
                 lines.append(f"STEAM: последний снимок устарел ({age} сек.); не выдавай его за текущий статус.")
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -707,7 +708,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def match_review_text():
     rows = [r for r in fetch_recent_matches(40) if r[2] in (1, 2)][:10]
     if not rows:
-        return "Пока недостаточно засчитанных матчей для разбора. Сначала Петьку нужно поймать за игрой."
+        return "Пока недостаточно засчитанных матчей для разбора. Сначала ПЕТЕК нужно поймать за игрой."
     total = len(rows)
     wins = sum(1 for row in rows if row[2] == 1)
     losses = sum(1 for row in rows if row[2] == 2)
@@ -1035,18 +1036,18 @@ def day_summary(day):
 
 def roast_for_wr(total, wr):
     if total == 0:
-        return "В сохранённой истории за сегодня нет подтверждённых матчей. Петька, даже архив не смог найти повод для гордости."
+        return "В сохранённой истории за сегодня нет подтверждённых матчей. ПЕТЕК, даже архив не смог найти повод для гордости."
     if wr < 40:
-        return "ПЕТЬКА, ЭТО УЖЕ НЕ ВИНРЕЙТ, А ЗАПРОС НА ТЕХПОДДЕРЖКУ 💀"
+        return "ПЕТЕК, ЭТО УЖЕ НЕ ВИНРЕЙТ, А ЗАПРОС НА ТЕХПОДДЕРЖКУ 💀"
     if wr >= 60:
-        return "НЕПЛОХО, ПЕТЬКА. МЫ ПОЧТИ ПЕРЕСТАЛИ В ТЕБЯ СОМНЕВАТЬСЯ 😂"
-    return "СРЕДНИЙ ДЕНЬ. СРЕДНИЙ ПЕТЬКА. СТАБИЛЬНОСТЬ."
+        return "НЕПЛОХО, ПЕТЕК. МЫ ПОЧТИ ПЕРЕСТАЛИ В ТЕБЯ СОМНЕВАТЬСЯ 😂"
+    return "СРЕДНИЙ ДЕНЬ. СРЕДНИЙ ПЕТЕК. СТАБИЛЬНОСТЬ."
 
 
 def format_wr(day, wins, losses, total, wr):
     label = day.strftime("%d.%m.%Y")
     return (
-        f"📊 ВИНРЕЙТ ПЕТЬКИ ЗА {label}\n\n"
+        f"📊 ВИНРЕЙТ ПЕТЕК ЗА {label}\n\n"
         f"🏆 Победы: {wins}\n"
         f"💀 Поражения: {losses}\n"
         f"🎮 Матчи: {total}\n"
@@ -1077,15 +1078,15 @@ def format_weekly_report(start_day, wins, losses, total, wr, avg_kda):
     end_day = start_day + timedelta(days=6)
     k, d, a = avg_kda
     if total == 0:
-        roast = "В сохранённой истории за эту неделю нет подтверждённых матчей. Петька, даже архив решил взять выходной."
+        roast = "В сохранённой истории за эту неделю нет подтверждённых матчей. ПЕТЕК, даже архив решил взять выходной."
     elif wr >= 60:
         roast = "Неделя неожиданно приличная. Не привыкай: статистика может передумать."
     elif wr < 40:
         roast = "Неделя прошла под знаком экспериментов. Эксперимент провалился, но зато регулярно."
     else:
-        roast = "Средняя неделя. Петька снова доказал, что стабильность бывает разной."
+        roast = "Средняя неделя. ПЕТЕК снова доказал, что стабильность бывает разной."
     return (
-        f"🗓 ИТОГИ НЕДЕЛИ ПЕТЬКИ\n{start_day:%d.%m} — {end_day:%d.%m.%Y}\n\n"
+        f"🗓 ИТОГИ НЕДЕЛИ ПЕТЕК\n{start_day:%d.%m} — {end_day:%d.%m.%Y}\n\n"
         f"🏆 Победы: {wins}\n💀 Поражения: {losses}\n🎮 Матчи: {total}\n"
         f"📊 Winrate: {wr:.1f}%\nСредний K/D/A: {k:.1f}/{d:.1f}/{a:.1f}\n\n{roast}"
     )
@@ -1190,49 +1191,49 @@ def sentence_case_ru(value):
 
 LIVE_ROASTS = {
     "kill": [
-        "ПЕТЬКА НАШЁЛ КНОПКУ АТАКИ. НЕ ТРОГАЙТЕ ЕГО — ОН В ПОТОКЕ 😂",
-        "УБИЙСТВО ЗАСЧИТАНО. ПЕТЬКА, ЭТО ТОЧНО ТЫ?",
-        "ВОТ ЭТО ПОВОРОТ: ПЕТЬКА НЕ ПРОСТО ПРИШЁЛ, А КОГО-ТО ЗАБРАЛ 💀",
-        "ВРАГ ОТПРАВЛЕН НА БАЗУ. ПЕТЬКЕ ВЫДАТЬ МЕДАЛЬ И НЕ МЕШАТЬ.",
+        "ПЕТЕК НАШЁЛ КНОПКУ АТАКИ. НЕ ТРОГАЙТЕ ЕГО — ОН В ПОТОКЕ 😂",
+        "УБИЙСТВО ЗАСЧИТАНО. ПЕТЕК, ЭТО ТОЧНО ТЫ?",
+        "ВОТ ЭТО ПОВОРОТ: ПЕТЕК НЕ ПРОСТО ПРИШЁЛ, А КОГО-ТО ЗАБРАЛ 💀",
+        "ВРАГ ОТПРАВЛЕН НА БАЗУ. ПЕТЕК ВЫДАТЬ МЕДАЛЬ И НЕ МЕШАТЬ.",
         "КИЛЛ ЕСТЬ. СКРИНЬТЕ, ПОКА НЕ ПЕРЕДУМАЛ 😂",
-        "ПЕТЬКА ПОПАЛ ПО ПРОТИВНИКУ. СЕГОДНЯ ИСТОРИЯ ПИШЕТСЯ САМА.",
+        "ПЕТЕК ПОПАЛ ПО ПРОТИВНИКУ. СЕГОДНЯ ИСТОРИЯ ПИШЕТСЯ САМА.",
         "МИНУС ОДИН ВРАГ. ПЛЮС ОДИН ПОВОД НЕ ВЫХОДИТЬ ИЗ МАТЧА.",
-        "НЕОЖИДАННО ЭФФЕКТИВНО. КТО-ТО ПОДМЕНИЛ ПЕТЬКИ?",
+        "НЕОЖИДАННО ЭФФЕКТИВНО. КТО-ТО ПОДМЕНИЛ ПЕТЕК?",
     ],
     "death": [
-        "ПЕТЬКА ОПЯТЬ В ГОСТЯХ У ФОНТАНА. ПЕРЕДАВАЙ ПРИВЕТ 💀",
+        "ПЕТЕК ОПЯТЬ В ГОСТЯХ У ФОНТАНА. ПЕРЕДАВАЙ ПРИВЕТ 💀",
         "СМЕРТЬ ЗАСЧИТАНА. КАРТА СТАЛА ЧУТЬ БОЛЕЕ ЗНАКОМОЙ.",
-        "ПЕТЬКА, ЭТО БЫЛО ТАКТИЧЕСКОЕ ОТСТУПЛЕНИЕ? ОЧЕНЬ ТАКТИЧЕСКОЕ.",
+        "ПЕТЕК, ЭТО БЫЛО ТАКТИЧЕСКОЕ ОТСТУПЛЕНИЕ? ОЧЕНЬ ТАКТИЧЕСКОЕ.",
         "ЕЩЁ ОДНА ПОЕЗДКА НА РЕСПАУН. УЖЕ МОЖНО ОФОРМЛЯТЬ АБОНЕМЕНТ.",
-        "ПРОТИВНИКИ НАШЛИ ПЕТЬКИ. ОН, КАК ВСЕГДА, НЕ СТАЛ СОПРОТИВЛЯТЬСЯ 😂",
-        "ПЕТЬКА ПРОВЕРИЛ УРОН ЛИЦОМ. РЕЗУЛЬТАТ НЕУТЕШИТЕЛЬНЫЙ.",
-        "РЕСПАУН — САМАЯ ПОСЕЩАЕМАЯ ЛОКАЦИЯ ПЕТЬКИ.",
+        "ПРОТИВНИКИ НАШЛИ ПЕТЕК. ОН, КАК ВСЕГДА, НЕ СТАЛ СОПРОТИВЛЯТЬСЯ 😂",
+        "ПЕТЕК ПРОВЕРИЛ УРОН ЛИЦОМ. РЕЗУЛЬТАТ НЕУТЕШИТЕЛЬНЫЙ.",
+        "РЕСПАУН — САМАЯ ПОСЕЩАЕМАЯ ЛОКАЦИЯ ПЕТЕК.",
         "МИНУС ОДНА ЖИЗНЬ. ПЛЮС ОПЫТ. НАВЕРНОЕ.",
     ],
     "assist": [
-        "АССИСТ! ПЕТЬКА СЕГОДНЯ РАБОТАЕТ В КОМАНДЕ. ЗАПОМНИМ ЭТОТ ДЕНЬ.",
-        "ПЕТЬКА ПОМОГ. НЕ ОБЯЗАТЕЛЬНО ЛИЧНО, НО ПОМОГ 😂",
+        "АССИСТ! ПЕТЕК СЕГОДНЯ РАБОТАЕТ В КОМАНДЕ. ЗАПОМНИМ ЭТОТ ДЕНЬ.",
+        "ПЕТЕК ПОМОГ. НЕ ОБЯЗАТЕЛЬНО ЛИЧНО, НО ПОМОГ 😂",
         "ЕСТЬ АССИСТ — ЗНАЧИТ, ХОТЬ КТО-ТО В КОМАНДЕ ДОВОЛЕН.",
-        "КОМАНДНАЯ РАБОТА! ПЕТЬКА ПОДКЛЮЧИЛСЯ К УСПЕХУ.",
+        "КОМАНДНАЯ РАБОТА! ПЕТЕК ПОДКЛЮЧИЛСЯ К УСПЕХУ.",
     ],
     "progress": [
-        "ПРОМЕЖУТОЧНЫЙ ОТЧЁТ: ПЕТЬКА ВСЁ ЕЩЁ В МАТЧЕ. СМЕЛОСТЬ ИЛИ ОТСУТСТВИЕ ПЛАНА?",
-        "СТАТИСТИКА ОБНОВЛЕНА. ПЕТЬКА ПРОДОЛЖАЕТ ЭКСПЕРИМЕНТ НАД СОБОЙ.",
-        "ПЕТЬКА НАБИРАЕТ РЕСУРСЫ. ГЛАВНОЕ — НЕ ПОТЕРЯТЬ ИХ ЗА ОДИН ВЫХОД ИЗ БАЗЫ.",
+        "ПРОМЕЖУТОЧНЫЙ ОТЧЁТ: ПЕТЕК ВСЁ ЕЩЁ В МАТЧЕ. СМЕЛОСТЬ ИЛИ ОТСУТСТВИЕ ПЛАНА?",
+        "СТАТИСТИКА ОБНОВЛЕНА. ПЕТЕК ПРОДОЛЖАЕТ ЭКСПЕРИМЕНТ НАД СОБОЙ.",
+        "ПЕТЕК НАБИРАЕТ РЕСУРСЫ. ГЛАВНОЕ — НЕ ПОТЕРЯТЬ ИХ ЗА ОДИН ВЫХОД ИЗ БАЗЫ.",
         "В ИГРЕ ИДЁТ ПРОГРЕСС. ВОПРОС ТОЛЬКО — В ЧЬЮ ПОЛЬЗУ?",
-        "ОБНОВЛЕНИЕ С ПОЛЯ БОЯ: ПЕТЬКА ЖИВ, ДАННЫЕ ИДУТ, НАДЕЖДА ОСТАЁТСЯ.",
-        "ПЕТЬКА ФАРМИТ. МОЖЕТ, СЕГОДНЯ МЫ УВИДИМ ПОЛНУЮ СБОРКУ.",
-        "КОМАНДА ПОЛУЧИЛА НОВЫЕ ДАННЫЕ. ПЕТЬКА ПОКА НЕ ПОТЕРЯН.",
+        "ОБНОВЛЕНИЕ С ПОЛЯ БОЯ: ПЕТЕК ЖИВ, ДАННЫЕ ИДУТ, НАДЕЖДА ОСТАЁТСЯ.",
+        "ПЕТЕК ФАРМИТ. МОЖЕТ, СЕГОДНЯ МЫ УВИДИМ ПОЛНУЮ СБОРКУ.",
+        "КОМАНДА ПОЛУЧИЛА НОВЫЕ ДАННЫЕ. ПЕТЕК ПОКА НЕ ПОТЕРЯН.",
     ],
     "rich": [
-        "КОШЕЛЁК ПЕТЬКИ ПОТЯЖЕЛЕЛ. ТЕПЕРЬ БЫ ЕЩЁ И РЕШЕНИЯ ПОДОРОЖЕ.",
+        "КОШЕЛЁК ПЕТЕК ПОТЯЖЕЛЕЛ. ТЕПЕРЬ БЫ ЕЩЁ И РЕШЕНИЯ ПОДОРОЖЕ.",
         "NET WORTH РАСТЁТ. МОЖЕТ, ПОРА ПЕРЕСТАТЬ ДАРИТЬ ДЕНЬГИ ПРОТИВНИКАМ?",
-        "РЕСУРСЫ КОПЯТСЯ. НЕ ТРАТЬ ВСЁ НА ПЕРВУЮ ПОПАВШУЮСЯ ИКОНКУ, ПЕТЬКА.",
+        "РЕСУРСЫ КОПЯТСЯ. НЕ ТРАТЬ ВСЁ НА ПЕРВУЮ ПОПАВШУЮСЯ ИКОНКУ, ПЕТЕК.",
     ],
     "damage": [
-        "УРОН ПО ГЕРОЯМ РАСТЁТ. ПЕТЬКА ВСПОМНИЛ, ЧТО В DEADLOCK ЕСТЬ ПРОТИВНИКИ.",
+        "УРОН ПО ГЕРОЯМ РАСТЁТ. ПЕТЕК ВСПОМНИЛ, ЧТО В DEADLOCK ЕСТЬ ПРОТИВНИКИ.",
         "ЦИФРЫ УРОНА ОБНОВИЛИСЬ. НАКОНЕЦ-ТО НЕ ТОЛЬКО ПОЛУЧЕННЫЙ УРОН.",
-        "ПЕТЬКА НАНОСИТ УРОН. СЕГОДНЯ МЫ НА ЭТОМ НЕ ЭКОНОМИМ.",
+        "ПЕТЕК НАНОСИТ УРОН. СЕГОДНЯ МЫ НА ЭТОМ НЕ ЭКОНОМИМ.",
     ],
 }
 LIVE_ROASTS = {kind: [sentence_case_ru(line) for line in lines] for kind, lines in LIVE_ROASTS.items()}
@@ -1318,7 +1319,7 @@ def live_stat_line(stats, elapsed):
     nw = int(stats.get("net_worth", 0) or 0)
     dmg = int(stats.get("hero_damage", 0) or 0)
     return (
-        f"🎮 Петька в матче — {elapsed // 60:02d}:{elapsed % 60:02d}\n"
+        f"🎮 ПЕТЕК в матче — {elapsed // 60:02d}:{elapsed % 60:02d}\n"
         f"📊 K/D/A: {k}/{d}/{a}\n"
         f"💰 Net worth: {nw:,}\n"
         f"⚔️ Урон по героям: {dmg:,}"
@@ -1372,7 +1373,7 @@ async def watch_live_match(app, client, match, announce=False):
             chat_id=int(chat_id),
             text=(
                 f"🔴 ПЕТЕК уже в катке!\n\n"
-                f"Петька сейчас играет в Deadlock.\n{hero_text}{comeback}\n"
+                f"ПЕТЕК сейчас играет в Deadlock.\n{hero_text}{comeback}\n"
                 "Катка найдена — слежу за доступными событиями и статистикой. Постараюсь не мешать, "
                 "но если игра сама попросит roast, я рядом."
             ),
@@ -1575,7 +1576,7 @@ async def live_match_loop(app: Application):
                         set_setting("last_live_stats_json", "")
                         set_setting("last_live_stats_at", "0")
                         set_setting("live_warned_match", "")
-                        log.info("Найден активный матч Петьки: %s", match_id)
+                        log.info("Найден активный матч ПЕТЕК: %s", match_id)
                     status = get_setting("live_stream_status")
                     if status != "ended":
                         announce = get_setting("last_live_announced_match_id") != match_id
@@ -1632,7 +1633,7 @@ async def live_match_loop(app: Application):
                     await asyncio.sleep(max(LIVE_POLL_SECONDS, min(exc.retry_after, 600)))
                     continue
             except Exception:
-                log.exception("Ошибка поиска активного матча Петьки")
+                log.exception("Ошибка поиска активного матча ПЕТЕК")
             await asyncio.sleep(LIVE_POLL_SECONDS)
 
 
@@ -1701,7 +1702,7 @@ async def poll_loop(app: Application):
             try:
                 await asyncio.wait_for(RECENT_MATCH_EVENT.wait(), timeout=wait_seconds)
                 RECENT_MATCH_EVENT.clear()
-                log.info("Новый матч Петьки появился в recently-fetched; запускаю внеплановую синхронизацию истории")
+                log.info("Новый матч ПЕТЕК появился в recently-fetched; запускаю внеплановую синхронизацию истории")
             except asyncio.TimeoutError:
                 pass
 
@@ -1849,7 +1850,7 @@ def render_activity_summary(state=None):
         parts.append("показывает экран")
     if not parts:
         return None
-    return "Петька сейчас " + ", ".join(parts) + "."
+    return "ПЕТЕК сейчас " + ", ".join(parts) + "."
 
 
 async def notify_activity_state(app: Application, source_event="activity", allow_clear=False):
@@ -1889,15 +1890,15 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         if new_stream and not old_stream:
             message = "📺 " + summary
         elif old_stream and not new_stream:
-            message = "⏹ Петька завершил демонстрацию экрана.\n" + summary
+            message = "⏹ ПЕТЕК завершил демонстрацию экрана.\n" + summary
         elif old_game and not new_game:
-            message = f"⏹ Петька завершил игру {old_game}.\n" + summary
+            message = f"⏹ ПЕТЕК завершил игру {old_game}.\n" + summary
         elif old_game and new_game and old_game != new_game:
-            message = f"🎮 Петька сменил игру: теперь {new_game}.\n" + summary
+            message = f"🎮 ПЕТЕК сменил игру: теперь {new_game}.\n" + summary
         elif old_voice and not new_voice:
-            message = "🔇 Петька вышел из голосового канала.\n" + summary
+            message = "🔇 ПЕТЕК вышел из голосового канала.\n" + summary
         elif old_discord and not new_discord:
-            message = "Discord больше не показывает Петьку в сети.\n" + summary
+            message = "Discord больше не показывает ПЕТЕК в сети.\n" + summary
         elif new_game and not old_game:
             message = "🎮 " + summary
         elif new_voice and not old_voice:
@@ -1905,7 +1906,7 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         else:
             message = "👀 " + summary
     elif allow_clear and previous_signature:
-        message = "⏹ Петька больше не отображается активным в доступных источниках Discord и Steam."
+        message = "⏹ ПЕТЕК больше не отображается активным в доступных источниках Discord и Steam."
     else:
         # Do not interpret a disconnected/quiet source as proof that the user went offline.
         return
@@ -1926,7 +1927,7 @@ async def notify_activity_state(app: Application, source_event="activity", allow
             "source_event": source_event,
         })
     except Exception:
-        log.exception("Не удалось отправить сводку активности Петьки")
+        log.exception("Не удалось отправить сводку активности ПЕТЕК")
 
 
 async def steam_presence_loop(app: Application):
@@ -1959,7 +1960,7 @@ async def steam_presence_loop(app: Application):
                         "game": game,
                         "game_id": game_id,
                         "is_deadlock": game_id == STEAM_DEADLOCK_GAME_ID,
-                        "persona_name": player.get("personaname", "Петька"),
+                        "persona_name": player.get("personaname", "ПЕТЕК"),
                         "visibility": player.get("communityvisibilitystate"),
                     }
                     _save_json_setting("steam_presence_json", current)
@@ -2292,7 +2293,7 @@ def panel_keyboard():
         [InlineKeyboardButton("⌂ Обзор", callback_data="panel:home"), InlineKeyboardButton("🔴 Сейчас", callback_data="panel:activity")],
         [InlineKeyboardButton("🎮 Матчи", callback_data="panel:matches"), InlineKeyboardButton("📊 Статистика", callback_data="panel:stats")],
         [InlineKeyboardButton("🎯 Разбор", callback_data="panel:review"), InlineKeyboardButton("💬 ИИ-чат", callback_data="panel:chat")],
-        [InlineKeyboardButton("↻ Обновить", callback_data="panel:home")],
+        [InlineKeyboardButton("❔ Помощь", callback_data="panel:help"), InlineKeyboardButton("↻ Обновить", callback_data="panel:home")],
     ])
 
 
@@ -2318,7 +2319,8 @@ def panel_home_text():
         "🎮 Матчи — последние результаты\n"
         "📊 Статистика — последние 10, неделя и карьера\n"
         "🎯 Разбор — выводы по сохранённой истории\n"
-        "💬 ИИ-чат — вызов через @упоминание бота\n\n"
+        "💬 ИИ-чат — вызов через @упоминание бота\n"
+        "❔ Помощь — команды и правила использования\n\n"
         f"<i>{now} МСК  ·  v{BOT_VERSION}</i>"
     )
 
@@ -2420,12 +2422,29 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = (query.data or "panel:home").split(":", 1)[-1]
     if action == "home":
         text = panel_home_text()
+    elif action == "help":
+        bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
+        text = (
+            "<b>❔ ПОМОЩЬ · ПЕТЕК TRACKER</b>\n\n"
+            "<b>/panel</b> — открыть панель управления.\n"
+            "<b>/matches</b> — последние матчи.\n"
+            "<b>/stats</b> — статистика.\n"
+            "<b>/review</b> — разбор сохранённых игр.\n"
+            "<b>/health</b> — краткое состояние трекера.\n\n"
+            f"В группе ИИ отвечает только на сообщение с <code>@{html.escape(bot_username)}</code>.\n"
+            "Ответ на сообщение бота без @ не вызывает ИИ.\n"
+            "Обычные сообщения группа не засоряют.\n\n"
+            "Автоматические итоги матчей и важные игровые события публикуются самостоятельно.\n"
+            "Имя игрока в сообщениях: <b>ПЕТЕК</b>. Без Telegram-тегов."
+        )
     elif action == "chat":
+        bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
         text = (
             "<b>💬 ИИ-ЧАТ</b>\n\n"
-            "В обычном групповом разговоре я молчу. Чтобы вызвать ИИ, напиши <code>@имя_бота</code> и свой вопрос.\n"
-            "Ответ на сообщение бота без @упоминания не вызывает ИИ.\n\n"
-            "<i>Навигация остаётся в этой панели.</i>"
+            f"В группе вызови меня через <code>@{html.escape(bot_username)}</code> и задай вопрос.\n"
+            "Без @упоминания я не отвечаю, даже если ты нажал «Ответить» на моё сообщение.\n"
+            "В личном чате можно писать обычным сообщением.\n\n"
+            "<i>Автоматические итоги матчей и важные игровые события приходят отдельно.</i>"
         )
     else:
         handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review}
@@ -2479,13 +2498,28 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.effective_message.reply_text(
-        "🎮 <b>Петька Трекер</b>\n\n"
-        "Открой /panel — там собраны текущая активность, статистика, разбор и чат с ИИ.\n"
-        "Бот сам отслеживает Deadlock и публикует результат матча: победа/поражение, K/D/A, затем короткий roast.\n\n"
-        "Служебные команды для владельца: /setgroup и /health.",
-        parse_mode="HTML", disable_web_page_preview=True,
+    bot_username = (getattr(context.bot, "username", None) or "имя_бота").strip("@")
+    caption = (
+        "<b>❔ ПЕТЕК TRACKER — ПОМОЩЬ</b>\n\n"
+        "<b>/panel</b> — панель управления\n"
+        "<b>/matches</b> — последние матчи\n"
+        "<b>/stats</b> — статистика\n"
+        "<b>/review</b> — разбор игр\n"
+        "<b>/health</b> — краткое состояние\n\n"
+        f"В группе ИИ отвечает только на сообщение с <code>@{html.escape(bot_username)}</code>.\n"
+        "Ответ на сообщение бота без @ не вызывает ИИ.\n"
+        "Автоматические итоги матчей и важные игровые события приходят сами.\n\n"
+        "Игрок в сообщениях всегда называется <b>ПЕТЕК</b> — без тегов и уведомлений."
     )
+    photo_path = PANEL_IMAGES.get("help")
+    if photo_path and photo_path.is_file():
+        with open(photo_path, "rb") as photo:
+            await update.effective_message.reply_photo(
+                photo=photo, caption=panel_caption(caption), parse_mode="HTML",
+                reply_markup=panel_keyboard(),
+            )
+    else:
+        await update.effective_message.reply_text(caption, parse_mode="HTML", reply_markup=panel_keyboard())
 
 
 async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2495,7 +2529,7 @@ async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     set_setting("group_chat_id", update.effective_chat.id)
     await update.effective_message.reply_text(
         "💀 Группа подключена.\n\n"
-        "Я буду сам искать матчи Петьки, публиковать важные игровые события, редкие подколы без Telegram-упоминаний и итоги матчей.\n\n"
+        "Я буду сам искать матчи ПЕТЕК, публиковать важные игровые события, редкие подколы без Telegram-упоминаний и итоги матчей.\n\n"
         "Панель управления сейчас создам и попробую закрепить. Проверить работу: /health."
     )
     await cmd_panel(update, context)
@@ -2551,9 +2585,9 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = [r for r in fetch_recent_matches(5) if r[2] in (1, 2)]
     if not rows:
-        await update.effective_message.reply_text("🎮 <b>Последние матчи</b>\n\nВ сохранённой истории пока нет подтверждённых результатов. Как только Deadlock API передаст матчи Петьки, они появятся здесь.", parse_mode="HTML")
+        await update.effective_message.reply_text("🎮 <b>Последние матчи</b>\n\nВ сохранённой истории пока нет подтверждённых результатов. Как только Deadlock API передаст матчи ПЕТЕК, они появятся здесь.", parse_mode="HTML")
         return
-    lines = ["🎮 <b>Последние матчи Петьки</b>", ""]
+    lines = ["🎮 <b>Последние матчи ПЕТЕК</b>", ""]
     for i, row in enumerate(rows, 1):
         result = "🏆 Победа" if row[2] == 1 else "💀 Поражение"
         stamp = datetime.fromtimestamp(row[1], LOCAL_TZ).strftime("%d.%m · %H:%M")
@@ -2595,7 +2629,7 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     career_wr = (cw / career_total * 100) if career_total else 0.0
     career_line = f"Карьера в базе: {career_total} матчей · {cw}–{cl} · {career_wr:.1f}% WR" if career_total else "Карьера: подтверждённых матчей пока нет."
     await update.effective_message.reply_text(
-        "📊 <b>Статистика Петьки</b>\n\n"
+        "📊 <b>Статистика ПЕТЕК</b>\n\n"
         f"Последняя катка: <b>{latest_result}</b> · {latest_time}\n"
         f"K/D/A: <b>{latest_kda}</b> · {latest_duration}\n"
         f"Последние 10: {wins} побед / {losses} поражений · <b>{wr:.0f}% WR</b>\n"
@@ -2603,7 +2637,7 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Серия: {streak} {streak_label}\n"
         f"{week_line}\n"
         f"{career_line}\n\n"
-        "Петька, цифры собраны. Оправдания — пока нет.",
+        "ПЕТЕК, цифры собраны. Оправдания — пока нет.",
         parse_mode="HTML", disable_web_page_preview=True,
     )
 
@@ -2621,7 +2655,7 @@ async def cmd_career(update: Update, context: ContextTypes.DEFAULT_TYPE):
     first_text = datetime.fromtimestamp(first, LOCAL_TZ).strftime('%d.%m.%Y') if first else '—'
     last_text = datetime.fromtimestamp(last, LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if last else '—'
     await update.effective_message.reply_text(
-        f"📚 СОХРАНЁННАЯ ИСТОРИЯ ПЕТЬКИ\n\nМатчей в базе: {total}\nПобед: {wins}\nПоражений: {losses}\nWinrate: {wr:.1f}%\nПервый матч в базе: {first_text}\nПоследний матч: {last_text}\n\nЭто все матчи, которые удалось получить и сохранить из источника Deadlock; это не обязательно вся история Steam."
+        f"📚 СОХРАНЁННАЯ ИСТОРИЯ ПЕТЕК\n\nМатчей в базе: {total}\nПобед: {wins}\nПоражений: {losses}\nWinrate: {wr:.1f}%\nПервый матч в базе: {first_text}\nПоследний матч: {last_text}\n\nЭто все матчи, которые удалось получить и сохранить из источника Deadlock; это не обязательно вся история Steam."
     )
 
 
@@ -2647,9 +2681,9 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if match_id and live_status in {"active", "pending", "retry", "connecting"} and (live_fresh or active_fresh):
         if live_fresh:
-            await update.effective_message.reply_text(f"🔴 Петька сейчас в катке Deadlock {match_id}. Игровые данные обновлялись {now_ts-live_at} сек. назад.")
+            await update.effective_message.reply_text(f"🔴 ПЕТЕК сейчас в катке Deadlock {match_id}. Игровые данные обновлялись {now_ts-live_at} сек. назад.")
         else:
-            await update.effective_message.reply_text(f"🔴 Петька сейчас в катке Deadlock {match_id}. Матч найден, но игровые данные пока не поступили.")
+            await update.effective_message.reply_text(f"🔴 ПЕТЕК сейчас в катке Deadlock {match_id}. Матч найден, но игровые данные пока не поступили.")
         return
 
     if summary:
@@ -2673,7 +2707,7 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not active_fresh:
         await update.effective_message.reply_text(
-            "Пока не могу надёжно подтвердить текущую активность Петьки.\n"
+            "Пока не могу надёжно подтвердить текущую активность ПЕТЕК.\n"
             "Последняя проверка матчей устарела или источник временно недоступен. Старую запись за текущий статус не выдаю."
         )
         return
@@ -2698,7 +2732,7 @@ async def cmd_last(update: Update, context: ContextTypes.DEFAULT_TYPE):
     result = {1: "ПОБЕДА 🏆", 2: "ПОРАЖЕНИЕ 💀", 3: "ШТРАФНОЙ РЕЗУЛЬТАТ ⚠️", 4: "ШТРАФНОЙ РЕЗУЛЬТАТ ГРУППЫ ⚠️", 5: "МАТЧ НЕ ЗАСЧИТАН", 0: "НЕДЕЙСТВИТЕЛЬНЫЙ МАТЧ"}.get(outcome, "НЕИЗВЕСТНЫЙ РЕЗУЛЬТАТ")
     local_time = datetime.fromtimestamp(start_time, LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
     await update.effective_message.reply_text(
-        f"Последний матч Петьки: {result}\n"
+        f"Последний матч ПЕТЕК: {result}\n"
         f"K/D/A: {kills}/{deaths}/{assists}\n"
         f"Длительность: {duration_text(duration)}\n"
         f"Начало: {local_time}\nНомер матча: {match_id}"
@@ -2726,7 +2760,7 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for r in rows
     ]
     prompt = (
-        "Разбери последние матчи Петьки для друзей в Telegram. Дай короткий, но содержательный вывод: "
+        "Разбери последние матчи ПЕТЕК для друзей в Telegram. Дай короткий, но содержательный вывод: "
         "1) что повторяется; 2) что получается; 3) две конкретные вещи для улучшения. "
         "Не выдумывай героя, предметы, урон, позиционирование или причины смертей, если этого нет в данных. "
         "Не делай выводов по одному K/D/A без оговорок. Укажи, что выборка — только сохранённые последние матчи. "
@@ -2750,7 +2784,7 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if activity_confirms_deadlock():
-        await update.effective_message.reply_text("Петька уже в Deadlock по свежему подтверждению Steam или Discord. Звать его не нужно — он уже нашёл себе занятие. 😏")
+        await update.effective_message.reply_text("ПЕТЕК уже в Deadlock по свежему подтверждению Steam или Discord. Звать его не нужно — он уже нашёл себе занятие. 😏")
         return
     active_check = int(get_setting("active_match_checked_at") or 0)
     active_age = int(datetime.now(timezone.utc).timestamp()) - active_check if active_check else None
@@ -2758,18 +2792,18 @@ async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
     live_at = int(get_setting("last_live_stats_at") or 0)
     live_fresh = live_status == "active" and live_at and int(datetime.now(timezone.utc).timestamp()) - live_at <= 120
     if get_setting("last_live_match_id") and live_status in {"active", "pending", "retry", "connecting"} and (live_fresh or (active_age is not None and active_age <= ACTIVE_CHECK_MAX_AGE)):
-        await update.effective_message.reply_text("Петька уже в матче. Звать его некуда — он и так нажал поиск, впервые без напоминания. 😏")
+        await update.effective_message.reply_text("ПЕТЕК уже в матче. Звать его некуда — он и так нажал поиск, впервые без напоминания. 😏")
         return
     rows = fetch_recent_matches(1)
     if not rows:
-        await update.effective_message.reply_text("Пока не знаю, когда Петька играл в последний раз. Жду синхронизацию истории.")
+        await update.effective_message.reply_text("Пока не знаю, когда ПЕТЕК играл в последний раз. Жду синхронизацию истории.")
         return
     last_played = int(rows[0][1]) + int(rows[0][7] or 0)
     hours = max(0, int((datetime.now(LOCAL_TZ).timestamp() - last_played) / 3600))
     if hours < 24:
-        await update.effective_message.reply_text(f"Петька играл недавно — примерно {hours} ч. назад. Не мешаю, пусть пока переваривает матч.")
+        await update.effective_message.reply_text(f"ПЕТЕК играл недавно — примерно {hours} ч. назад. Не мешаю, пусть пока переваривает матч.")
     else:
-        await update.effective_message.reply_text(f"Петька не заходил примерно {hours // 24} дн. Пора звать его обратно. Сейчас отправлю официальный вызов. 😈")
+        await update.effective_message.reply_text(f"ПЕТЕК не заходил примерно {hours // 24} дн. Пора звать его обратно. Сейчас отправлю официальный вызов. 😈")
         await app_send_poke(update, context, hours)
 
 
@@ -2788,62 +2822,37 @@ async def cmd_roast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     initialized = get_setting("initialized") == "1"
-    chat_id = get_setting("group_chat_id")
+    group_ok = bool(get_setting("group_chat_id"))
+    ai_ok = bool(GROQ_API_KEY)
+    discord_ok = get_setting("discord_connected") == "1"
     rows = fetch_recent_matches(1)
-    last_match = "нет данных"
-    if rows:
-        last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
+    last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M") if rows else "пока нет данных"
     live_id = get_setting("last_live_match_id") or ""
     live_status = get_setting("live_stream_status") or "ожидание"
-    status_labels = {
-        "active": "получаю игровые данные",
-        "pending": "матч найден, подключаюсь",
-        "retry": "переподключаюсь к матчу",
-        "connecting": "подключаюсь к матчу",
-        "game_running": "Deadlock запущен, конкретная катка пока не найдена",
-        "idle": "сейчас матч не подтверждён",
-        "ended": "матч завершён",
-        "ожидание": "ожидаю данные",
-    }
     if live_id and live_status in {"active", "pending", "retry", "connecting"}:
-        live_label = f"найден, номер {live_id}; {status_labels.get(live_status, 'получаю данные')}"
+        activity = "Матч найден — получаю игровые данные."
+    elif activity_confirms_deadlock():
+        activity = "ПЕТЕК запустил Deadlock, конкретный матч пока не найден."
+    elif discord_ok:
+        activity = "Сейчас нет подтверждённой игровой активности."
     else:
-        live_label = status_labels.get(live_status, "пока не подтверждён")
-        if not live_id and activity_confirms_deadlock():
-            live_label = "Петька запустил Deadlock, но конкретная катка пока не найдена"
-    now_ts = int(datetime.now(timezone.utc).timestamp())
-    live_at = int(get_setting("last_live_stats_at") or 0)
-    live_data_age = f"{max(0, now_ts-live_at)} сек. назад" if live_at else "ещё не поступали"
-    discord_state = "подключён" if get_setting("discord_connected") == "1" else ("токен добавлен, но соединения нет" if DISCORD_BOT_TOKEN else "не настроен")
-    steam_state = "включён" if STEAM_API_KEY else "не настроен (необязателен)"
-    search_mode = get_setting("active_match_last_mode") or ""
-    search_mode_label = {
-        "filtered_account_ids": "поиск по игровому ID Петьки",
-        "fallback_top200_scan": "дополнительная проверка открытого списка матчей",
-        "filtered_only_waiting_for_fallback": "основной поиск выполнен; жду следующей дополнительной проверки",
-    }.get(search_mode, "ещё не выполнялся")
+        activity = "Жду свежего сигнала об активности."
+    issues = []
+    if get_setting("active_match_error"):
+        issues.append("поиск матча")
+    if get_setting("last_history_sync_error"):
+        issues.append("обновление истории")
+    if get_setting("steam_presence_error"):
+        issues.append("Steam")
+    issue_line = "Есть технические предупреждения — подробности доступны владельцу в Railway Logs." if issues else "Ошибок не обнаружено."
     await update.effective_message.reply_text(
-        "🩺 СОСТОЯНИЕ ТРЕКЕРА ПЕТЬКИ\n\n"
-        f"Первичная синхронизация: {'готова' if initialized else 'ещё не выполнена'}\n"
-        f"Группа подключена: {'да' if chat_id else 'нет'}\n"
-        f"ИИ-модель: {'подключена' if GROQ_API_KEY else 'нет ключа'} ({GROQ_MODEL})\n"
-        f"Последний сохранённый матч: {last_match}\n"
-        f"Проверка активных матчей: каждые {LIVE_POLL_SECONDS} сек.\n"
-        f"Последняя проверка (МСК): {datetime.fromtimestamp(int(get_setting('active_match_checked_at') or 0), LOCAL_TZ).strftime('%H:%M:%S') if get_setting('active_match_checked_at') else 'нет'}\n"
-        f"Ошибка поиска матча: {(get_setting('active_match_error') or 'нет')[:140]}\n"
-        f"Способ поиска: {search_mode_label}; найдено матчей в списке: {get_setting('active_match_last_count') or '0'}\n"
-        f"Петька распознан в последнем ответе: {'да' if get_setting('active_match_last_player_id') else 'нет'}\n"
-        f"Лента новых матчей Ingest: проверка каждые {RECENT_FETCH_POLL_SECONDS} сек.; последний матч: {get_setting('recent_index_match_id') or 'пока нет'}; матчей Петьки в ленте: {get_setting('recent_index_petek_count') or '0'}\n"
-        f"Обновление истории: каждые {POLL_SECONDS // 60} мин. или сразу после сигнала Ingest\n"
-        f"Текущая катка: {live_label}\n"
-        f"Последние игровые данные: {live_data_age}\n"
-        f"Последнее обновление истории: {datetime.fromtimestamp(int(get_setting('last_history_sync_at') or 0), LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if get_setting('last_history_sync_at') else 'нет'}\n"
-        f"Ошибка обновления истории: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
-        f"Discord: {discord_state}\n"
-        f"Steam: {steam_state}; проверка каждые {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
-        f"Самостоятельные подколы: раз в {ROAST_MIN_INTERVAL_MINUTES}–{ROAST_MAX_INTERVAL_MINUTES} мин.; во время подтверждённой катки — только по важным игровым событиям.\n"
-        f"Напоминание вернуться в игру: после {INACTIVITY_NUDGE_HOURS} часов без подтверждённых матчей.\n\n"
-        "Важно: запуск Deadlock и найденная катка — разные состояния. Если матч не найден, это не означает, что Петька не играет."
+        "🩺 <b>ПЕТЕК TRACKER</b>\n\n"
+        f"Синхронизация: {'готова' if initialized else 'в процессе'}.\n"
+        f"Группа: {'подключена' if group_ok else 'не подключена'}. ИИ: {'на связи' if ai_ok else 'не настроен'}.\n"
+        f"Discord: {'подключён' if discord_ok else 'ожидаю соединения'}.\n"
+        f"Последний сохранённый матч: {last_match}.\n\n"
+        f"{activity}\n\n{issue_line}",
+        parse_mode="HTML",
     )
 
 
@@ -2859,11 +2868,11 @@ async def send_spontaneous_roast(app: Application, active_match=False):
     if GROQ_API_KEY and random.random() < 0.65:
         prompt = (
             "Напиши ОДНУ короткую самостоятельную реплику в Telegram-группу. Это НЕ ответ на сообщение: "
-            "бот сам без повода вспоминает Петьку, обращаясь к нему словом ПЕТЕК без @упоминаний. Главная цель — безжалостный игровой roast. "
+            "бот сам без повода вспоминает ПЕТЕК, обращаясь к нему словом ПЕТЕК без @упоминаний. Главная цель — безжалостный игровой roast. "
             "Не защищай его, не хвали автоматически и не мотивируй. Можно едко подколоть его игровые привычки, "
             "самоуверенность, Deadlock и спорные билды. Не утверждай, что он прямо сейчас делает что-либо, "
             "если этого нет в данных. Не повторяй готовые мемы. Без заголовка, 1–2 предложения. Не используй @username. Начни со слова ПЕТЕК. "
-            f"Стиль этой реплики: {style}. Ситуация: {'Петька подтверждённо в матче' if active_match else 'нет подтверждённой текущей игровой активности'}."
+            f"Стиль этой реплики: {style}. Ситуация: {'ПЕТЕК подтверждённо в матче' if active_match else 'нет подтверждённой текущей игровой активности'}."
         )
         try:
             generated = await groq_completion([
@@ -2934,18 +2943,18 @@ async def inactivity_nudge_loop(app: Application):
                     if hours_away >= INACTIVITY_NUDGE_HOURS and since_nudge >= INACTIVITY_REPEAT_HOURS:
                         days = int(hours_away // 24)
                         if days >= 7:
-                            line = f"Петька, ты уже {days} дней не заходил в Deadlock. Игра успела соскучиться. А вот твой винрейт, возможно, отдыхает лучше тебя. Возвращайся, пора проверить форму."
+                            line = f"ПЕТЕК, ты уже {days} дней не заходил в Deadlock. Игра успела соскучиться. А вот твой винрейт, возможно, отдыхает лучше тебя. Возвращайся, пора проверить форму."
                             kind = "idle"
                         elif days >= 3:
-                            line = f"Петька, {days} дня без Deadlock. Это уже не перерыв, а отпуск от ответственности. Может, пора нажать поиск матча?"
+                            line = f"ПЕТЕК, {days} дня без Deadlock. Это уже не перерыв, а отпуск от ответственности. Может, пора нажать поиск матча?"
                             kind = "idle"
                         else:
-                            line = "Петька, давно тебя не видели в Deadlock. Пора размять мышь и проверить, не разучился ли ты покупать предметы. 👀"
+                            line = "ПЕТЕК, давно тебя не видели в Deadlock. Пора размять мышь и проверить, не разучился ли ты покупать предметы. 👀"
                             kind = "idle"
                         await app.bot.send_message(chat_id=int(chat_id), text=line)
 
                         set_setting("last_inactivity_nudge_at", int(now.timestamp()))
-                        log.info("Отправлено напоминание Петьке после %.1f часов без матча", hours_away)
+                        log.info("Отправлено напоминание ПЕТЕК после %.1f часов без матча", hours_away)
             await asyncio.sleep(600)
         except asyncio.CancelledError:
             raise
@@ -2968,7 +2977,7 @@ async def daily_report_loop(app: Application):
                         wins, losses, total, wr = day_summary(report_day)
                         await app.bot.send_message(
                             chat_id=int(chat_id),
-                            text="🌙 Итоги Петьки за день\n\n" + format_wr(report_day, wins, losses, total, wr),
+                            text="🌙 Итоги ПЕТЕК за день\n\n" + format_wr(report_day, wins, losses, total, wr),
                         )
                         set_setting("last_daily_report_date", key)
                         log.info("Отправлен дневной отчёт за %s", key)
@@ -3057,7 +3066,7 @@ def main():
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Петька Tracker %s запускается; steam_poll=%s sec; history_poll=%s sec; live_poll=%s sec; timezone=%s", BOT_VERSION, STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("ПЕТЕК Tracker %s запускается; steam_poll=%s sec; history_poll=%s sec; live_poll=%s sec; timezone=%s", BOT_VERSION, STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

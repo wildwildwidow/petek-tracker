@@ -1,4 +1,4 @@
-ПЕТЬКА ТРЕКЕР 5.5 — ПЕРЕМЕННЫЕ RAILWAY
+ПЕТЕК TRACKER 6.0 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
@@ -26,6 +26,6 @@ ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
 LIVE_ROAST_INTERVAL_MINUTES=90
 
-Если LIVE_POLL_SECONDS сейчас равен 20, поменяйте только его на 15. RECENT_FETCH_POLL_SECONDS оставьте 12.
+Если текущие интервалы уже работают без ошибок, не меняйте их ради обновления версии. Значение LIVE_POLL_SECONDS=20 допустимо; RECENT_FETCH_POLL_SECONDS можно оставить 12.
 
 STEAM_API_KEY и DEADLOCK_API_KEY необязательны. Не удаляйте Railway Volume /data: там хранятся база, история, настройки и память бота.
