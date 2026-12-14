@@ -30,7 +30,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "5.5"
+BOT_VERSION = "5.6"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -2375,46 +2375,90 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Надёжная маршрутизация кнопок панели с видимой диагностикой ошибок."""
     query = update.callback_query
-    await query.answer()
+    if query is None:
+        return
+    try:
+        await query.answer()
+    except BadRequest as exc:
+        # Просроченный callback не должен мешать обработке самого нажатия.
+        log.debug("Не удалось подтвердить callback панели: %s", str(exc)[:160])
+    except Exception:
+        log.exception("Ошибка подтверждения callback панели")
+
+    message = query.message
+    if message is None or not hasattr(message, "reply_text"):
+        log.warning("Получен callback панели без доступного сообщения: %r", query.data)
+        return
+
     action = (query.data or "panel:home").split(":", 1)[-1]
     if action == "home":
+        caption = panel_home_text()
         try:
-            try:
+            if getattr(message, "photo", None):
                 await query.edit_message_caption(
-                    caption=panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
+                    caption=caption, parse_mode="HTML", reply_markup=panel_keyboard(),
                 )
-            except BadRequest as caption_error:
-                if "message is not modified" in str(caption_error).lower():
-                    return
+            else:
                 await query.edit_message_text(
-                    panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
+                    caption, parse_mode="HTML", reply_markup=panel_keyboard(),
                     disable_web_page_preview=True,
                 )
         except BadRequest as exc:
             if "message is not modified" not in str(exc).lower():
-                log.debug("Не удалось обновить панель: %s", exc)
+                log.exception("Не удалось вернуть главное меню панели")
+                try:
+                    await message.reply_text(
+                        "⚠️ Не получилось обновить главное меню. Отправь /panel ещё раз.",
+                        reply_markup=panel_keyboard(),
+                    )
+                except Exception:
+                    log.exception("Не удалось отправить резервное сообщение панели")
+        except Exception:
+            log.exception("Неожиданная ошибка при возврате в панель")
+            try:
+                await message.reply_text("⚠️ Ошибка панели. Попробуй /panel ещё раз.")
+            except Exception:
+                log.exception("Не удалось сообщить об ошибке панели")
         return
+
     if action == "chat":
-        await query.message.reply_text(
+        await message.reply_text(
             "💬 <b>ИИ на связи.</b> Напиши вопрос или отправь скриншот — разберу его.\n"
-            "Например: «Оцени этот момент в Deadlock».", parse_mode="HTML"
+            "Например: «Оцени этот момент в Deadlock».", parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")]]),
         )
         return
+
     handlers = {
         "activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review,
     }
     handler = handlers.get(action)
-    if handler:
+    if handler is None:
+        await message.reply_text("Эта кнопка панели больше не поддерживается. Открой /panel заново.")
+        log.warning("Неизвестное действие панели: %s", action)
+        return
+
+    try:
+        # Existing section handlers use update.effective_message; for callback updates
+        # this is the message containing the inline keyboard.
         await handler(update, context)
-        # Put a compact navigation row under each section result.
+        await message.reply_text(
+            "↩️ <b>Навигация</b>", parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")]]),
+        )
+    except Exception as exc:
+        log.exception("Ошибка раздела панели '%s'", action)
         try:
-            await query.message.reply_text(
-                "↩️ <b>Вернуться в панель</b>", parse_mode="HTML",
+            await message.reply_text(
+                "⚠️ <b>Раздел временно не открылся.</b>\n"
+                "Я записал ошибку в журнал. Попробуй ещё раз или вернись в главное меню.",
+                parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")]]),
             )
         except Exception:
-            log.debug("Не удалось добавить кнопку возврата", exc_info=True)
+            log.exception("Не удалось показать пользователю ошибку раздела панели")
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
