@@ -108,6 +108,12 @@ with tempfile.TemporaryDirectory() as tmp:
     bot.mark_match_notified(987654321)
     assert bot.pending_notifications() == []
     assert bot.fetch_recent_matches(1)[0][0] == 987654321
+    # The AI must calculate average match duration from stored real match rows.
+    duration_answer = bot.answer_data_question("@PetekTrackerBot сколько в среднем идут игры?")
+    assert "30 мин." in duration_answer and "1 завершённым матчам" in duration_answer
+    assert bot.answer_data_question("в среднем сколько игры у Петька идут") is not None
+    duration_context = bot.petek_data_context()
+    assert "СРЕДНЯЯ ДЛИТЕЛЬНОСТЬ ЗАВЕРШЁННОГО МАТЧА" in duration_context
     fallback_review = bot.match_review_text()
     assert "Разбор последних 1 матчей" in fallback_review
     assert "Средний K/D/A" in fallback_review
@@ -460,7 +466,7 @@ async def test_group_routing():
     await bot.ai_group_reply(SimpleNamespace(effective_message=tagged, effective_user=user, effective_chat=chat), context)
     assert len(calls) == 1, "Одного @упоминания достаточно для вызова ИИ"
     assert tagged.replies and "на связи" in tagged.replies[0], "На голое @упоминание должен прийти ответ"
-    assert "помоги с Deadlock" in calls[0][-1]["content"], "Пустое сообщение после удаления @ должно получить fallback-запрос"
+    assert "любой вопрос" in calls[0][-1]["content"], "Пустое упоминание должно получить нейтральное приглашение к любому вопросу"
 
 
 async def test_ai_no_response_fallback():
@@ -547,5 +553,12 @@ assert "ИИ доступен по прямому @упоминанию" in home
 # /review fallback sends HTML as HTML, not as visible raw tags.
 review_source = source[source.index("async def cmd_review"):source.index("async def cmd_poke")]
 assert review_source.count('parse_mode="HTML"') >= 2
+
+
+# General-purpose AI: direct mentions must not be restricted to Deadlock-only topics.
+assert "НЕ ограничен только игрой" in bot.AI_SYSTEM_PROMPT
+assert "бытовые, технические, учебные" in bot.AI_SYSTEM_PROMPT
+assert "не своди их к игре" in source
+assert "ПОСЛЕДНИЕ СОХРАНЁННЫЕ МАТЧИ" in source
 
 print("OK: Telegram routing, AI mention-only behavior and nonresponse fallback, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
