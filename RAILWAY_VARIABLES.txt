@@ -2,7 +2,7 @@
 
 BOT_TOKEN=ТВОЙ_УЖЕ_СОЗДАННЫЙ_TELEGRAM_TOKEN
 GROQ_API_KEY=НОВЫЙ_СЕКРЕТНЫЙ_GROQ_KEY
-GROQ_MODEL=llama-3.1-8b-instant
+GROQ_MODEL=openai/gpt-oss-20b
 DEADLOCK_ACCOUNT_ID=1139961687
 POLL_SECONDS=420
 LIVE_POLL_SECONDS=25
@@ -12,6 +12,9 @@ DATABASE_PATH=/data/petek_tracker.sqlite3
 AI_HISTORY_LIMIT=12
 AI_MAX_REPLY_TOKENS=320
 AI_REPLY_COOLDOWN=5
+STICKER_REPLY_COOLDOWN=900
+INACTIVITY_NUDGE_HOURS=48
+INACTIVITY_REPEAT_HOURS=72
 LOG_LEVEL=INFO
 
 Не добавляй ключи в GitHub. Не меняй BOT_TOKEN, если он работает. Сохрани Railway Volume с Mount Path /data.
