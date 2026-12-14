@@ -1,0 +1,26 @@
+PETEK TRACKER 4.5 — ОТЧЁТ ПРОВЕРКИ
+
+ПРОЙДЕНО ЛОКАЛЬНО:
+- Python compile: OK.
+- AST parse: OK; повторяющихся top-level функций нет.
+- Импорт модуля с изолированными заглушками внешних Telegram/Discord SDK: OK.
+- Инициализация SQLite: OK.
+- Повторная вставка одного match_id: не создаёт вторую запись.
+- Дедупликация повторяющихся match_id в одном ответе Deadlock API: OK.
+- Объединение Steam + Discord Presence + Discord Voice/Go Live в понятную строку: OK.
+- Повторное уведомление при неизменном состоянии подавляется: OK.
+- Отключённый Discord Gateway не выдаёт старое голосовое состояние за текущее: OK.
+- В код добавлен супервизор повторного запуска Discord Gateway с backoff.
+
+ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ:
+- discord.py 2.5+ поддерживает on_raw_presence_update и параметр enable_raw_presences.
+- Для raw presence требуется Presence Intent; Members Intent не требуется.
+- Steam GetPlayerSummaries требует Steam Web API key и SteamID64.
+
+НЕ МОГЛО БЫТЬ ПРОВЕРЕНО ИЗ ЭТОЙ СРЕДЫ:
+- Живой вход в Discord с токеном пользователя.
+- Живые запросы Steam Web API с личным ключом.
+- Живые ответы Deadlock API / SSE.
+- Доставка сообщений в вашу Telegram-группу и работа Groq на вашем Railway.
+
+Эти пункты проверяются после Deploy командами /health, /discord, /radar, /activity и реальным событием в Discord. Локальные тесты не подменяют проверку внешних сервисов.

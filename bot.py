@@ -33,7 +33,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
 STEAM_API_KEY = os.getenv("STEAM_API_KEY", "").strip()
-STEAM_POLL_SECONDS = max(45, int(os.getenv("STEAM_POLL_SECONDS", "60")))
+STEAM_POLL_SECONDS = max(30, int(os.getenv("STEAM_POLL_SECONDS", "45")))
+STEAM_DEADLOCK_GAME_ID = "1422450"
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
 DISCORD_USER_ID = os.getenv("DISCORD_USER_ID", "634943723062558730").strip()
 DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
@@ -58,14 +59,13 @@ if GROQ_MODEL in {"llama-3.1-8b-instant", "llama-3.3-70b-versatile"}:
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 AI_HISTORY_LIMIT = max(6, min(20, int(os.getenv("AI_HISTORY_LIMIT", "12"))))
 AI_MAX_REPLY_TOKENS = max(100, min(600, int(os.getenv("AI_MAX_REPLY_TOKENS", "320"))))
-AI_REPLY_COOLDOWN = max(2, int(os.getenv("AI_REPLY_COOLDOWN", "4")))
+AI_REPLY_COOLDOWN = max(2, int(os.getenv("AI_REPLY_COOLDOWN", "3")))
 AI_LAST_REPLY = {}
 STICKER_REPLY_COOLDOWN = max(60, int(os.getenv("STICKER_REPLY_COOLDOWN", "900")))
 INACTIVITY_NUDGE_HOURS = max(24, int(os.getenv("INACTIVITY_NUDGE_HOURS", "48")))
 INACTIVITY_REPEAT_HOURS = max(24, int(os.getenv("INACTIVITY_REPEAT_HOURS", "72")))
 ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
 ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
-PROFILE_URL = f"https://api.deadlock-api.com/v1/players/{ACCOUNT_ID}/rank"
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 
 try:
@@ -183,6 +183,9 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 
 СПОР И ПЕРЕСМОТР ВЫВОДОВ:
 Характер и отношение к Петеку постоянны, но конкретные выводы не высечены в камне. Если собеседник приводит убедительные аргументы или новые факты, пересмотри вывод, объясни, что изменилось, и признай ошибку без оправданий. Не соглашайся только ради одобрения.
+
+ПОВСЕДНЕВНАЯ СВОДКА АКТИВНОСТИ — ГЛАВНЫЙ ПРИОРИТЕТ:
+Если данные подтверждают текущую активность Петека, объясняй её обычными словами, без терминов API, polling, endpoint, presence, match_id и прочей технической кухни. Хороший формат: «Петек сейчас в Discord, играет в Deadlock и показывает экран». Если известно только, что игра запущена: «Петек запустил Deadlock; конкретный матч пока не подтверждён». Если есть только Discord: «Петек сейчас в Discord». Всегда различай: запущена игра, найден конкретный матч, получены live-данные, включена демонстрация экрана. Не называй демонстрацию просмотром экрана: содержимое и звук боту недоступны. Если источники молчат или устарели, говори «пока не могу подтвердить», а не придумывай статус. Не перечисляй технические ошибки пользователю без прямого вопроса.
 
 СТИЛЬ И ОФОРМЛЕНИЕ TELEGRAM:
 Пиши по-русски, естественно и коротко: обычно 1–4 предложения. Отвечай прямо на вопрос, не уходи в воду. Юмор сухой, живой и ситуативный; не повторяй заготовки и не превращай каждую реплику в roast. Не начинай каждый ответ с приветствия.
@@ -302,6 +305,13 @@ def petek_data_context():
     wins, losses, total = int(wins or 0), int(losses or 0), int(total or 0)
     now_ts = int(datetime.now(timezone.utc).timestamp())
     lines = ["АКТУАЛЬНЫЙ СНИМОК ТРЕКЕРА. ФАКТЫ НИЖЕ ПРИОРИТЕТНЕЕ ПРЕДПОЛОЖЕНИЙ."]
+    unified_activity = current_activity_snapshot()
+    unified_deadlock_running = str(unified_activity.get("game") or "").lower() == "deadlock"
+    unified_text = render_activity_summary(unified_activity)
+    if unified_text:
+        lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: " + unified_text + " Это объединённые данные доступных источников; запуск игры не равен подтверждённому матчу.")
+    else:
+        lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: сейчас нет свежего подтверждения игры, Discord или демонстрации. Не делай вывод об офлайне без подтверждения.")
     lines.append(f"Steam Account ID Петека: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
     if rows:
         last = rows[0]
@@ -332,6 +342,8 @@ def petek_data_context():
     active_checked = int(get_setting("active_match_checked_at") or 0)
     active_check_error = get_setting("active_match_error") or ""
     active_check_age = now_ts - active_checked if active_checked else None
+    steam_snapshot_now = steam_presence_snapshot(max_age=120)
+    steam_deadlock_now = bool(steam_snapshot_now and str(steam_snapshot_now.get("game_id", "")) == STEAM_DEADLOCK_GAME_ID)
     if active_check_age is not None:
         lines.append(f"ПОСЛЕДНЯЯ ПРОВЕРКА АКТИВНОГО МАТЧА: {active_check_age} сек. назад.")
     if active_check_error:
@@ -339,8 +351,10 @@ def petek_data_context():
     if not active_check_error and active_check_age is not None and active_check_age <= ACTIVE_CHECK_MAX_AGE:
         if live_match_id and live_status in {"active", "pending", "retry", "connecting"}:
             lines.append(f"ТЕКУЩАЯ АКТИВНОСТЬ: Deadlock API подтвердил, что Петек находится в матче {live_match_id}. Это важнее времени последнего матча в истории.")
-        elif live_status == "idle":
+        elif live_status == "idle" and not unified_deadlock_running:
             lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: последняя свежая проверка API не обнаружила активный матч Петека.")
+        elif live_status in {"idle", "game_running"} and unified_deadlock_running:
+            lines.append("ТЕКУЩАЯ АКТИВНОСТЬ: Steam или Discord показывает запущенный Deadlock, но Deadlock API пока не подтвердил конкретный match_id. Не утверждай, что Петек не играет.")
     live_age = now_ts-live_updated if live_updated else None
     if live_status == "active" and live_match_id and live_age is not None and live_age <= 120:
         lines.append(f"LIVE: подтверждённый матч {live_match_id}; обновление {live_age} сек. назад. Последние доступные данные: {json.dumps(live_stats or {}, ensure_ascii=False)}.")
@@ -351,19 +365,25 @@ def petek_data_context():
         lines.append(f"LIVE: активный матч {live_match_id} найден, но поток сейчас {live_status}; live-цифр пока нет или они устарели.")
     elif live_status == "active" and live_age is not None:
         lines.append(f"LIVE: последнее обновление устарело ({live_age} сек.); не утверждай, что Петек прямо сейчас играет.")
+    elif live_status in {"idle", "game_running"} and unified_deadlock_running:
+        lines.append("LIVE: Deadlock отображается в Steam или Discord, но конкретный матч и live-статистика пока не подтверждены.")
     else:
-        lines.append(f"LIVE: API только что проверил активные матчи и не подтвердил игру. Состояние наблюдателя: {live_status}.")
+        lines.append(f"LIVE: API только что проверил активные матчи и не подтвердил конкретный матч. Состояние наблюдателя: {live_status}.")
     # Public Steam presence snapshot, if the owner enabled a Web API key.
     steam_raw = get_setting("steam_presence_json") or ""
     if steam_raw:
         try:
             steam = json.loads(steam_raw)
             age = max(0, now_ts - int(steam.get("checked_at", 0)))
-            if age <= 300:
+            if age <= 150:
                 status = steam.get("status_text", "неизвестно")
                 game = steam.get("game")
                 if game:
-                    lines.append(f"STEAM (свежесть {age} сек.): Петек {status}; сейчас запущено: {game}. Это данные профиля Steam, не доказательство конкретных действий внутри игры.")
+                    game_id = str(steam.get("game_id") or "")
+                    if game_id == STEAM_DEADLOCK_GAME_ID:
+                        lines.append(f"STEAM CONFIRMED DEADLOCK (свежесть {age} сек.): Петек сейчас запустил Deadlock; gameid={game_id}. Это подтверждает запущенную игру по публичному профилю, но не конкретный матч.")
+                    else:
+                        lines.append(f"STEAM (свежесть {age} сек.): Петек {status}; сейчас запущено: {game} (gameid={game_id or 'не указан'}). Это данные профиля Steam, не доказательство конкретных действий внутри игры.")
                 else:
                     lines.append(f"STEAM (свежесть {age} сек.): Петек {status}; Steam не показывает запущенную игру.")
             else:
@@ -379,12 +399,12 @@ def petek_data_context():
         try:
             presence = json.loads(discord_raw)
             age = max(0, now_ts - int(presence.get("updated_at", 0)))
-            if age <= 900:
+            if get_setting("discord_connected") == "1":
                 activities = presence.get("activities") or []
                 activity_text = "; ".join(activities) if activities else "активность не отображается"
-                lines.append(f"DISCORD (последнее событие {age} сек. назад): статус {presence.get('status', 'неизвестен')}; активности: {activity_text}. Это последний полученный Discord Presence Update, не непрерывная запись действий.")
+                lines.append(f"DISCORD (последнее событие {age} сек. назад; Gateway подключён): статус {presence.get('status', 'неизвестен')}; активности: {activity_text}. Считай это последним доступным состоянием, пока соединение активно.")
             else:
-                lines.append(f"DISCORD: последний статус устарел ({age} сек.); не считай его текущим.")
+                lines.append(f"DISCORD: последнее известное состояние {age} сек. назад, но Gateway сейчас не подключён или снимок старый; не выдавай его за текущий статус.")
         except (TypeError, ValueError, json.JSONDecodeError):
             lines.append("DISCORD: сохранённый статус не удалось прочитать.")
     else:
@@ -400,7 +420,10 @@ def petek_data_context():
             channel = voice.get("channel_name") or ("в голосовом канале" if voice.get("channel_id") else "не в голосовом канале")
             stream = bool(voice.get("self_stream"))
             camera = bool(voice.get("self_video"))
-            lines.append(f"DISCORD VOICE (последнее подтверждение {voice_age} сек. назад): {channel}; Go Live/демонстрация экрана: {'ДА' if stream else 'нет по последнему событию'}; камера: {'включена' if camera else 'выключена'}. Бот не получает изображение экрана или звук.")
+            if get_setting("discord_connected") == "1":
+                lines.append(f"DISCORD VOICE (последнее подтверждение {voice_age} сек. назад; Gateway подключён): {channel}; Go Live/демонстрация экрана: {'ДА' if stream else 'нет'}; камера: {'включена' if camera else 'выключена'}. Бот не получает изображение экрана или звук.")
+            else:
+                lines.append(f"DISCORD VOICE: последнее известное состояние {voice_age} сек. назад, Gateway отключён; не считай его текущим. Бот не получает изображение экрана или звук.")
         except (TypeError, ValueError, json.JSONDecodeError):
             lines.append("DISCORD VOICE: сохранённое состояние не удалось прочитать.")
 
@@ -453,11 +476,16 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if chat.type in ("group", "supergroup"):
         configured_chat = get_setting("group_chat_id")
-        if configured_chat and str(chat.id) != str(configured_chat):
+        if not configured_chat or str(chat.id) != str(configured_chat):
             return
         now = asyncio.get_running_loop().time()
         previous = AI_LAST_REPLY.get(chat.id, 0.0)
-        if now - previous < AI_REPLY_COOLDOWN:
+        bot_user = context.bot.id
+        is_reply_to_bot = bool(message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == bot_user)
+        bot_username = (context.bot.username or "").lower()
+        is_mentioned = bool(bot_username and f"@{bot_username}" in message.text.lower())
+        is_directed = is_reply_to_bot or is_mentioned or message.text.lower().startswith(("бот", "петек трекер"))
+        if now - previous < AI_REPLY_COOLDOWN and not is_directed:
             return
         AI_LAST_REPLY[chat.id] = now
     display_name = user.full_name or user.username or "Участник"
@@ -720,8 +748,23 @@ async def fetch_history(client):
         raise ValueError(f"Deadlock API вернул ошибку истории: {str(payload.get('error'))[:300]}")
     if not isinstance(payload, list):
         raise ValueError(f"Неожиданный формат истории матчей: {type(payload).__name__}")
-    valid = [item for item in payload if isinstance(item, dict) and item.get("match_id") is not None and item.get("start_time") is not None]
-    return sorted(valid, key=lambda item: int(item.get("start_time", 0)))
+    # Collapse duplicate rows in one API response by match_id before persistence.
+    # The matches.match_id PRIMARY KEY is the second, durable deduplication layer across polls/restarts.
+    unique = {}
+    for item in payload:
+        if not isinstance(item, dict) or item.get("match_id") is None or item.get("start_time") is None:
+            continue
+        try:
+            mid = int(item["match_id"])
+            start = int(item["start_time"])
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0 or start <= 0:
+            continue
+        previous = unique.get(mid)
+        if previous is None or int(item.get("start_time", 0)) >= int(previous.get("start_time", 0)):
+            unique[mid] = item
+    return sorted(unique.values(), key=lambda item: int(item.get("start_time", 0)))
 
 
 class ApiTemporarilyUnavailable(Exception):
@@ -1022,7 +1065,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.2"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.5"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1109,7 +1152,7 @@ async def watch_live_match(app, client, match, announce=False):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/4.2"}
+    headers = {"User-Agent": "PetekTracker/4.5"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1165,9 +1208,9 @@ async def live_match_loop(app: Application):
                         await asyncio.sleep(LIVE_POLL_SECONDS)
                         continue
                 else:
-                    # No active match is confirmed by the API at this check.
+                    # Steam may confirm the game while the public active-match index has no match_id yet.
                     set_setting("last_live_match_id", "")
-                    set_setting("live_stream_status", "idle")
+                    set_setting("live_stream_status", "game_running" if activity_confirms_deadlock() else "idle")
                     set_setting("last_live_stats_json", "")
                     set_setting("last_live_stats_at", "0")
             except asyncio.CancelledError:
@@ -1184,7 +1227,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.2"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.5"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1255,13 +1298,205 @@ def _save_json_setting(key, value):
     set_setting(key, json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
+def steam_presence_snapshot(max_age=120):
+    """Return a fresh Steam profile snapshot, or None when missing/stale/invalid."""
+    raw = get_setting("steam_presence_json") or ""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        checked = int(data.get("checked_at", 0) or 0)
+        age = max(0, int(datetime.now(timezone.utc).timestamp()) - checked) if checked else 10**9
+        if age > max_age:
+            return None
+        data["age_seconds"] = age
+        return data
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _read_json_setting(key):
+    raw = get_setting(key) or ""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+
+def current_activity_snapshot():
+    """Merge Steam + Discord presence + Discord voice into one plain-language state."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    state = {
+        "game": None,
+        "game_source": None,
+        "discord_online": False,
+        "voice_channel": None,
+        "self_stream": False,
+        "discord_status": None,
+        "steam_age": None,
+        "discord_age": None,
+    }
+
+    steam = steam_presence_snapshot(max_age=150)
+    if steam:
+        state["steam_age"] = steam.get("age_seconds")
+        if str(steam.get("game_id", "")) == STEAM_DEADLOCK_GAME_ID:
+            state["game"] = "Deadlock"
+            state["game_source"] = "Steam"
+        elif steam.get("game"):
+            state["game"] = str(steam["game"])[:100]
+            state["game_source"] = "Steam"
+
+    discord_connected = get_setting("discord_connected") == "1"
+    presence = _read_json_setting("discord_presence_json")
+    if presence:
+        updated = int(presence.get("updated_at", 0) or 0)
+        state["discord_age"] = max(0, now - updated) if updated else None
+        status = str(presence.get("status") or "offline").lower()
+        state["discord_status"] = status
+        # Presence is event-driven. While the Gateway connection is healthy, its last
+        # state remains the best current state until Discord sends another update.
+        # Presence is stateful and event-driven: with a healthy Gateway connection,
+        # the last event remains the current known state until Discord changes it.
+        presence_is_current = bool(discord_connected)
+        if presence_is_current and status not in {"offline", "invisible", "none"}:
+            state["discord_online"] = True
+        activities = presence.get("activity_data") or []
+        for activity in activities:
+            if not isinstance(activity, dict):
+                continue
+            name = str(activity.get("name") or "").strip()
+            kind = str(activity.get("type") or "").lower()
+            if presence_is_current and name and kind in {"playing", "streaming"}:
+                # Exact Deadlock from Steam wins over ambiguous Discord game labels.
+                if state["game"] is None or name.lower() == "deadlock":
+                    state["game"] = name[:100]
+                    state["game_source"] = "Discord"
+                break
+
+    voice = _read_json_setting("discord_voice_json")
+    if discord_connected and voice:
+        if voice.get("channel_id"):
+            state["discord_online"] = True
+            state["voice_channel"] = str(voice.get("channel_name") or "голосовой канал")[:100]
+        state["self_stream"] = bool(voice.get("self_stream"))
+
+    # Normalize duplicate evidence for one game and produce a stable deduplication key.
+    if state["game"] and state["game"].strip().lower() == "deadlock":
+        state["game"] = "Deadlock"
+    state["signature"] = json.dumps({
+        "game": state["game"],
+        "discord": state["discord_online"],
+        "voice": state["voice_channel"],
+        "stream": state["self_stream"],
+    }, ensure_ascii=False, sort_keys=True)
+    return state
+
+
+def activity_confirms_deadlock():
+    state = current_activity_snapshot()
+    return str(state.get("game") or "").strip().lower() == "deadlock"
+
+
+def render_activity_summary(state=None):
+    state = state or current_activity_snapshot()
+    parts = []
+    if state.get("game"):
+        parts.append(f"играет в {state['game']}")
+    if state.get("discord_online"):
+        parts.append("находится в Discord")
+    if state.get("voice_channel"):
+        parts.append(f"в голосовом канале «{state['voice_channel']}»")
+    if state.get("self_stream"):
+        parts.append("показывает экран")
+    if not parts:
+        return None
+    return "Петек сейчас " + ", ".join(parts) + "."
+
+
+async def notify_activity_state(app: Application, source_event="activity", allow_clear=False):
+    """Post one deduplicated, human-readable activity update to the configured group."""
+    chat_id = get_setting("group_chat_id")
+    if not chat_id:
+        return
+    state = current_activity_snapshot()
+    previous = _read_json_setting("activity_notified_state")
+    previous_signature = previous.get("signature") or ""
+    signature = state.get("signature") or ""
+    if signature == previous_signature:
+        return
+
+    summary = render_activity_summary(state)
+    old_stream = bool(previous.get("self_stream"))
+    old_game = previous.get("game")
+    old_voice = previous.get("voice_channel")
+    old_discord = bool(previous.get("discord_online"))
+    new_stream = bool(state.get("self_stream"))
+    new_game = state.get("game")
+    new_voice = state.get("voice_channel")
+    new_discord = bool(state.get("discord_online"))
+
+    # If only the Discord online/offline badge changed, allow the owner to suppress it.
+    only_status_change = (old_discord != new_discord and old_game == new_game and
+                          old_voice == new_voice and old_stream == new_stream)
+    if only_status_change and not DISCORD_NOTIFY_STATUS:
+        _save_json_setting("activity_notified_state", {
+            "signature": signature, "game": new_game, "discord_online": new_discord,
+            "voice_channel": new_voice, "self_stream": new_stream,
+            "updated_at": int(datetime.now(timezone.utc).timestamp()), "source_event": source_event,
+        })
+        return
+
+    if summary:
+        if new_stream and not old_stream:
+            message = "📺 " + summary
+        elif old_stream and not new_stream:
+            message = "⏹ Петек завершил демонстрацию экрана.\n" + summary
+        elif old_game and not new_game:
+            message = f"⏹ Петек завершил игру {old_game}.\n" + summary
+        elif old_game and new_game and old_game != new_game:
+            message = f"🎮 Петек сменил игру: теперь {new_game}.\n" + summary
+        elif old_voice and not new_voice:
+            message = "🔇 Петек вышел из голосового канала.\n" + summary
+        elif old_discord and not new_discord:
+            message = "Discord больше не показывает Петека в сети.\n" + summary
+        elif new_game and not old_game:
+            message = "🎮 " + summary
+        elif new_voice and not old_voice:
+            message = "🔊 " + summary
+        else:
+            message = "👀 " + summary
+    elif allow_clear and previous_signature:
+        message = "⏹ Петек больше не отображается активным в доступных источниках Discord и Steam."
+    else:
+        # Do not interpret a disconnected/quiet source as proof that the user went offline.
+        return
+
+    try:
+        await app.bot.send_message(chat_id=int(chat_id), text=message, disable_web_page_preview=True)
+        _save_json_setting("activity_notified_state", {
+            "signature": signature,
+            "game": state.get("game"),
+            "discord_online": state.get("discord_online"),
+            "voice_channel": state.get("voice_channel"),
+            "self_stream": state.get("self_stream"),
+            "updated_at": int(datetime.now(timezone.utc).timestamp()),
+            "source_event": source_event,
+        })
+    except Exception:
+        log.exception("Не удалось отправить сводку активности Петека")
+
+
 async def steam_presence_loop(app: Application):
-    """Poll only public Steam profile presence; never infer private activity."""
+    """Poll public Steam profile presence and feed the unified activity tracker."""
     if not STEAM_API_KEY:
-        log.info("Steam presence выключен: не задан STEAM_API_KEY")
+        log.info("Steam presence выключен: не задан личный STEAM_API_KEY")
         return
     timeout = httpx.Timeout(12.0, connect=8.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/4.5"}) as client:
         while True:
             try:
                 response = await client.get(
@@ -1272,47 +1507,26 @@ async def steam_presence_loop(app: Application):
                 payload = response.json()
                 players = payload.get("response", {}).get("players", [])
                 if not players:
-                    set_setting("steam_presence_error", "Steam не вернул профиль; проверь SteamID64 и приватность профиля")
+                    set_setting("steam_presence_error", "Steam не вернул профиль; проверь SteamID64 и видимость профиля")
                 else:
                     player = players[0]
                     persona = int(player.get("personastate", 0) or 0)
                     game = (player.get("gameextrainfo") or "").strip() or None
                     game_id = str(player.get("gameid") or "")
-                    status_text = STEAM_STATUS_NAMES.get(persona, "статус неизвестен")
                     current = {
                         "checked_at": int(datetime.now(timezone.utc).timestamp()),
                         "status": persona,
-                        "status_text": status_text,
+                        "status_text": STEAM_STATUS_NAMES.get(persona, "статус неизвестен"),
                         "game": game,
                         "game_id": game_id,
+                        "is_deadlock": game_id == STEAM_DEADLOCK_GAME_ID,
                         "persona_name": player.get("personaname", "Петек"),
                         "visibility": player.get("communityvisibilitystate"),
                     }
-                    old_raw = get_setting("steam_presence_json") or ""
-                    old = {}
-                    if old_raw:
-                        try: old = json.loads(old_raw)
-                        except json.JSONDecodeError: pass
                     _save_json_setting("steam_presence_json", current)
                     set_setting("steam_presence_checked_at", current["checked_at"])
                     set_setting("steam_presence_error", "")
-                    old_game = old.get("game")
-                    old_status = old.get("status")
-                    chat_id = get_setting("group_chat_id")
-                    message = None
-                    if old_raw and chat_id:
-                        if game and game != old_game:
-                            message = f"🎮 <b>Петек запустил игру:</b> {html.escape(game)}. Посмотрим, насколько долго продержится этот план."
-                        elif old_game and not game:
-                            message = f"🛑 <b>Петек завершил игровую сессию</b> в Steam. Последняя игра: {html.escape(old_game)}."
-                        elif old_status == 0 and persona != 0 and DISCORD_NOTIFY_STATUS:
-                            message = "🟢 <b>Петек появился в Steam.</b> Система наблюдения снова имеет объект работы."
-                        elif old_status not in (None, 0) and persona == 0 and DISCORD_NOTIFY_STATUS:
-                            message = "⚫ <b>Петек вышел из Steam.</b> На сегодня цифровой след затих."
-                    elif not old_raw and game and chat_id:
-                        message = f"🎮 <b>Steam подключён:</b> у Петека сейчас запущено {html.escape(game)}."
-                    if message and chat_id:
-                        await app.bot.send_message(chat_id=int(chat_id), text=message, parse_mode="HTML")
+                    await notify_activity_state(app, source_event="steam", allow_clear=True)
                 await asyncio.sleep(STEAM_POLL_SECONDS)
             except asyncio.CancelledError:
                 raise
@@ -1328,7 +1542,7 @@ async def steam_presence_loop(app: Application):
 
 
 async def run_discord_presence(app: Application):
-    """Receive presence events for one configured Discord user in shared guilds."""
+    """Track one consenting server member's visible Discord presence and voice state."""
     if not DISCORD_BOT_TOKEN:
         log.info("Discord presence выключен: не задан DISCORD_BOT_TOKEN")
         return
@@ -1347,74 +1561,110 @@ async def run_discord_presence(app: Application):
     intents.guilds = True
     intents.presences = True
     intents.voice_states = True
-    client = discord.Client(intents=intents)
+    intents.members = False
+    # Force raw presence events explicitly (discord.py 2.5+); this keeps monitoring
+    # independent of member-cache state and does not request the privileged Members intent.
+    client = discord.Client(intents=intents, enable_raw_presences=True)
+
+    async def record_presence(guild_id, status, activities, notify=True):
+        status_text = str(status or "offline").lower()
+        activity_names = []
+        activity_details = []
+        for activity in (activities or []):
+            name = (getattr(activity, "name", None) or "").strip()
+            if not name:
+                continue
+            kind_value = getattr(activity, "type", None)
+            kind = str(getattr(kind_value, "name", kind_value or "activity")).lower()
+            label = {
+                "playing": "Играет", "streaming": "Стримит", "listening": "Слушает",
+                "watching": "Смотрит", "competing": "Соревнуется",
+            }.get(kind, "Активность")
+            details = (getattr(activity, "details", None) or "").strip()
+            state_text = (getattr(activity, "state", None) or "").strip()
+            extra = " — ".join(x for x in (details, state_text) if x)
+            summary = f"{label}: {name}"
+            if extra:
+                summary += f" ({extra[:100]})"
+            activity_names.append(summary[:180])
+            activity_details.append({"name": name[:100], "type": kind, "details": details[:100], "state": state_text[:100]})
+
+        snapshot = {
+            "updated_at": int(datetime.now(timezone.utc).timestamp()),
+            "status": status_text,
+            "activities": activity_names[:8],
+            "activity_data": activity_details[:8],
+            "guild_id": str(guild_id),
+        }
+        _save_json_setting("discord_presence_json", snapshot)
+        set_setting("discord_error", "")
+        set_setting("discord_last_event_at", snapshot["updated_at"])
+        set_setting("discord_event_count", int(get_setting("discord_event_count") or 0) + 1)
+        if notify:
+            await notify_activity_state(app, source_event="discord_presence", allow_clear=True)
+
+    async def save_voice_snapshot(guild_id, channel, voice_state, notify=True):
+        now = int(datetime.now(timezone.utc).timestamp())
+        channel_id = getattr(channel, "id", None)
+        channel_name = getattr(channel, "name", None) or ("голосовой канал" if channel_id else None)
+        snapshot = {
+            "updated_at": now,
+            "guild_id": str(guild_id),
+            "channel_id": str(channel_id) if channel_id else None,
+            "channel_name": channel_name,
+            "self_stream": bool(getattr(voice_state, "self_stream", False)),
+            "self_video": bool(getattr(voice_state, "self_video", False)),
+        }
+        old = _read_json_setting("discord_voice_json")
+        if old.get("guild_id") not in (None, str(guild_id)):
+            old = {}
+        _save_json_setting("discord_voice_json", snapshot)
+        set_setting("discord_voice_last_event_at", now)
+        set_setting("discord_voice_event_count", int(get_setting("discord_voice_event_count") or 0) + 1)
+        if notify:
+            await notify_activity_state(app, source_event="discord_voice", allow_clear=True)
 
     @client.event
     async def on_ready():
         guilds = [g for g in client.guilds if allowed_guild_id is None or g.id == allowed_guild_id]
+        previous_connect_at = int(get_setting("discord_connected_at") or 0)
         set_setting("discord_connected_at", int(datetime.now(timezone.utc).timestamp()))
         set_setting("discord_connected", "1")
         set_setting("discord_guild_count", len(guilds))
         set_setting("discord_error", "" if guilds else "Бот подключился, но не видит выбранный сервер")
         log.info("Discord connected as %s; visible guilds=%s", client.user, [f"{g.name}:{g.id}" for g in guilds])
-        # Hydrate the current voice state on every gateway reconnect. This catches a
-        # screen share that began before the bot connected, when Discord includes it.
+        presence_found = False
+        voice_found = False
         for guild in guilds:
-            state = guild.voice_states.get(target_user_id)
-            if state is not None:
-                await save_voice_snapshot(guild.id, state.channel, state, notify=True, initial=True)
+            # Hydrate cached presence when available. Raw events will update it thereafter.
+            member = guild.get_member(target_user_id)
+            if member is not None:
+                presence_found = True
+                await record_presence(guild.id, member.status, member.activities, notify=False)
+            # Voice states are supplied in the guild state, including active Go Live when exposed.
+            voice_state = guild.voice_states.get(target_user_id)
+            if voice_state is not None:
+                voice_found = True
+                await save_voice_snapshot(guild.id, voice_state.channel, voice_state, notify=False)
+        # Do not carry a previous process's Discord snapshot across a reconnect when
+        # the user is not present in the new gateway cache. Wait for the next real event.
+        if not presence_found:
+            old_presence = _read_json_setting("discord_presence_json")
+            if int(old_presence.get("updated_at", 0) or 0) < previous_connect_at:
+                set_setting("discord_presence_json", "")
+        if not voice_found:
+            old_voice = _read_json_setting("discord_voice_json")
+            if int(old_voice.get("updated_at", 0) or 0) < previous_connect_at:
+                set_setting("discord_voice_json", "")
+        # If no source currently confirms activity, forget the old notification fingerprint
+        # silently so the next real activity can be announced again.
+        if render_activity_summary() is None:
+            _save_json_setting("activity_notified_state", {})
+        await notify_activity_state(app, source_event="discord_ready", allow_clear=False)
 
     @client.event
     async def on_disconnect():
         set_setting("discord_connected", "0")
-
-    async def save_voice_snapshot(guild_id, channel, voice_state, notify=True, initial=False):
-        now = int(datetime.now(timezone.utc).timestamp())
-        channel_id = getattr(channel, "id", None)
-        channel_name = getattr(channel, "name", None) or ("голосовой канал" if channel_id else None)
-        self_stream = bool(getattr(voice_state, "self_stream", False))
-        self_video = bool(getattr(voice_state, "self_video", False))
-        snapshot = {
-            "updated_at": now, "guild_id": str(guild_id),
-            "channel_id": str(channel_id) if channel_id else None,
-            "channel_name": channel_name, "self_stream": self_stream, "self_video": self_video,
-        }
-        old_raw = get_setting("discord_voice_json") or ""
-        old = {}
-        if old_raw:
-            try:
-                old = json.loads(old_raw)
-            except json.JSONDecodeError:
-                old = {}
-        _save_json_setting("discord_voice_json", snapshot)
-        set_setting("discord_voice_last_event_at", now)
-        set_setting("discord_voice_event_count", int(get_setting("discord_voice_event_count") or 0) + 1)
-        if not notify:
-            return
-        chat_id = get_setting("group_chat_id")
-        if not chat_id:
-            return
-        old_stream = bool(old.get("self_stream"))
-        old_channel = old.get("channel_id")
-        message = None
-        if self_stream and not old_stream:
-            message = f"📺 <b>Петек запустил демонстрацию экрана в Discord</b>"
-            if channel_name:
-                message += f"\nКанал: <b>{html.escape(str(channel_name))}</b>"
-            message += "\nСодержимое экрана боту недоступно; фиксируется только факт Go Live."
-        elif old_stream and not self_stream:
-            message = "⏹ <b>Петек завершил демонстрацию экрана в Discord.</b>"
-        elif channel_id and str(channel_id) != str(old_channel) and not initial:
-            message = f"🔊 <b>Петек подключился к голосовому каналу Discord</b>"
-            if channel_name:
-                message += f": <b>{html.escape(str(channel_name))}</b>"
-        elif old_channel and not channel_id:
-            message = "🔇 <b>Петек вышел из голосового канала Discord.</b>"
-        if message:
-            try:
-                await app.bot.send_message(chat_id=int(chat_id), text=message, parse_mode="HTML")
-            except Exception:
-                log.exception("Не удалось отправить Discord voice-событие в Telegram")
 
     @client.event
     async def on_voice_state_update(member, before, after):
@@ -1428,69 +1678,12 @@ async def run_discord_presence(app: Application):
     async def on_raw_presence_update(payload):
         if int(payload.user_id) != target_user_id:
             return
-        if allowed_guild_id is not None and int(payload.guild_id) != allowed_guild_id:
+        guild_id = getattr(payload, "guild_id", None)
+        if guild_id is None:
             return
-        status = str(payload.status or "offline")
-        activity_names = []
-        activity_details = []
-        for activity in (payload.activities or []):
-            name = (getattr(activity, "name", None) or "").strip()
-            if not name:
-                continue
-            kind = getattr(getattr(activity, "type", None), "name", "activity")
-            label = {"playing": "Играет", "streaming": "Стримит", "listening": "Слушает", "watching": "Смотрит", "competing": "Соревнуется"}.get(str(kind).lower(), "Активность")
-            summary = f"{label}: {name}"
-            details = (getattr(activity, "details", None) or "").strip()
-            state = (getattr(activity, "state", None) or "").strip()
-            extra = " — ".join(x for x in (details, state) if x)
-            if extra:
-                summary += f" ({extra[:100]})"
-            activity_names.append(summary[:180])
-            activity_details.append({"name": name, "type": str(kind), "details": details[:100], "state": state[:100]})
-        snapshot = {
-            "updated_at": int(datetime.now(timezone.utc).timestamp()),
-            "status": status,
-            "activities": activity_names[:8],
-            "activity_data": activity_details[:8],
-            "guild_id": str(payload.guild_id),
-        }
-        old_raw = get_setting("discord_presence_json") or ""
-        old = {}
-        if old_raw:
-            try: old = json.loads(old_raw)
-            except json.JSONDecodeError: pass
-        old_activities = old.get("activity_data", [])
-        old_status = old.get("status")
-        _save_json_setting("discord_presence_json", snapshot)
-        set_setting("discord_error", "")
-        set_setting("discord_last_event_at", snapshot["updated_at"])
-        set_setting("discord_event_count", int(get_setting("discord_event_count") or 0) + 1)
-        chat_id = get_setting("group_chat_id")
-        if not chat_id:
+        if allowed_guild_id is not None and int(guild_id) != allowed_guild_id:
             return
-
-        new_game = next((a for a in activity_details if a["type"] in ("playing", "streaming")), None)
-        old_game = next((a for a in old_activities if a.get("type") in ("playing", "streaming")), None)
-        message = None
-        if new_game and (not old_game or new_game.get("name") != old_game.get("name") or new_game.get("type") != old_game.get("type")):
-            label = "запустил" if new_game["type"] == "playing" else "начал стримить"
-            message = f"🎮 <b>Discord:</b> Петек {label} <b>{html.escape(new_game['name'])}</b>."
-            if new_game.get("details"):
-                message += f"\n<i>{html.escape(new_game['details'][:120])}</i>"
-        elif old_game and not new_game:
-            message = f"⏹ <b>Discord:</b> активность «{html.escape(old_game.get('name', 'игра'))}» больше не отображается."
-        elif status != old_status and DISCORD_NOTIFY_STATUS:
-            status_ru = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "офлайн"}.get(status, status)
-            old_ru = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "офлайн"}.get(old_status, old_status or "неизвестно")
-            message = f"🔔 <b>Discord:</b> статус Петека изменился: {old_ru} → {status_ru}."
-        elif activity_details != old_activities and activity_details:
-            # Music and other Rich Presence changes are recorded for AI context, but not spammed to the group.
-            log.info("Petek Discord activity changed: %s", activity_names)
-        if message:
-            try:
-                await app.bot.send_message(chat_id=int(chat_id), text=message, parse_mode="HTML")
-            except Exception:
-                log.exception("Не удалось отправить Discord-событие в Telegram")
+        await record_presence(guild_id, payload.status, payload.activities, notify=True)
 
     try:
         await client.start(DISCORD_BOT_TOKEN, reconnect=True)
@@ -1503,6 +1696,23 @@ async def run_discord_presence(app: Application):
         set_setting("discord_connected", "0")
         if not client.is_closed():
             await client.close()
+
+
+async def discord_presence_supervisor(app: Application):
+    """Restart the Discord Gateway worker if it exits unexpectedly."""
+    delay = 15
+    while True:
+        try:
+            await run_discord_presence(app)
+            if not DISCORD_BOT_TOKEN:
+                return
+            log.warning("Discord Radar завершился; повторное подключение через %s сек.", delay)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Сбой супервизора Discord Radar; повторное подключение через %s сек.", delay)
+        await asyncio.sleep(delay)
+        delay = min(180, max(15, delay * 2))
 
 
 async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1555,6 +1765,8 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         deadlock_line = f"проверка устарела ({check_age} сек. назад); текущий статус неизвестен"
     elif match_id and live_status in {"active", "pending", "retry", "connecting"}:
         deadlock_line = f"матч {match_id}; поток: {live_status}; live-данные: {str(live_age) + ' сек. назад' if live_age is not None else 'ещё не поступили'}"
+    elif live_status == "game_running" or activity_confirms_deadlock():
+        deadlock_line = "Steam или Discord показывает Deadlock; match_id пока не найден"
     else:
         deadlock_line = "свежая проверка не подтвердила активный матч"
 
@@ -1563,13 +1775,24 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     history_error = get_setting("last_history_sync_error") or ""
     history_line = (f"ошибка: {history_error[:140]}" if history_error else
                     (f"обновлена {history_age // 60} мин. назад" if history_age is not None else "ещё не синхронизировалась"))
+    steam = steam_presence_snapshot(max_age=300)
+    if not STEAM_API_KEY:
+        steam_line = "не подключён: нужен личный Steam Web API Key; Discord продолжает работать"
+    elif steam is None:
+        steam_line = f"ключ задан, свежего ответа нет; ошибка: {(get_setting('steam_presence_error') or 'ожидание первого ответа')[:100]}"
+    else:
+        game_label = steam.get("game") or "игра не отображается"
+        deadlock_label = "ДА — gameid 1422450" if steam.get("is_deadlock") else "нет"
+        steam_line = f"ответ {steam['age_seconds']} сек. назад; игра: {game_label}; Deadlock: {deadlock_label}"
+    human_activity = render_activity_summary() or "нет свежего подтверждения активности"
     await update.effective_message.reply_text(
         "🛰 PETEK RADAR — СВОДКА ИСТОЧНИКОВ\n\n"
+        f"Сейчас: {human_activity}\n\n"
         f"Discord: {discord_line}\n"
         f"Discord Voice: {voice_line}\n\n"
         f"Deadlock: {deadlock_line}\n"
         f"История матчей: {history_line}\n"
-        "Steam: отключён; ключ не нужен.\n\n"
+        f"Steam Web API: {steam_line}\n\n"
         f"Discord-событий принято: {get_setting('discord_event_count') or '0'}\n"
         "Важно: если источник не прислал свежих данных, статус считается неизвестным, а не офлайн."
     )
@@ -1616,8 +1839,8 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "💀 PETEK TRACKER — АВТОМАТИЧЕСКИЙ НАБЛЮДАТЕЛЬ DEADLOCK\n\n"
-        "Я сам ищу матчи Петека и пишу в подключённую группу. "
+        "💀 PETEK TRACKER — СЛЕДИТ ЗА АКТИВНОСТЬЮ ПЕТЕКА\n\n"
+        "Я отслеживаю доступную активность Петека в Steam и Discord, нахожу матчи и пишу в подключённую группу. "
         "Во время доступного live-потока отслеживаю K/D/A, урон и net worth, "
         "а после матча присылаю итог.\n\n"
         "Я также умею общаться через ИИ: отвечать на сообщения, обсуждать Deadlock, спорить по делу "
@@ -1636,14 +1859,14 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📈 Хранит статистику матчей, считает винрейт и дневные итоги.\n"
         "🧠 Отвечает на обычные сообщения с помощью ИИ, помнит недавний контекст и может пересматривать мнение.\n"
         "💬 Обсуждает Deadlock, тактику, героев и билды; генерирует разные комментарии к игровым событиям.\n"
-        "🛰 Получает доступную игровую активность и Go Live Петека из Discord; анализирует матчи через Deadlock API.\n\n"
+        "🛰 Объединяет видимую активность Steam и Discord, голосовой канал и Go Live в короткие сообщения.\n\n"
         "КОМАНДЫ\n"
         "/setgroup — подключить эту группу\n"
         "/wr — винрейт за сегодня; /wr YYYY-MM-DD — за дату\n"
         "/stats — сводка последних 10 матчей\n"
         "/last — последний матч\n"
         "/career — вся сохранённая история и винрейт\n"
-        "/activity — сколько времени Петек не играл\n"
+        "/activity — текущая активность Петека, игра, матч и демонстрация\n"
         "/health — состояние бота и мониторинга\n"
         "/discord — диагностика Discord Radar\n"
         "/radar — общая сводка Discord и Deadlock с проверкой свежести данных\n"
@@ -1753,6 +1976,8 @@ async def cmd_career(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    state = current_activity_snapshot()
+    summary = render_activity_summary(state)
     now_ts = int(datetime.now(timezone.utc).timestamp())
     active_check = int(get_setting("active_match_checked_at") or 0)
     active_age = now_ts - active_check if active_check else None
@@ -1760,49 +1985,46 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
     live_status = get_setting("live_stream_status") or "ожидание"
     match_id = get_setting("last_live_match_id") or ""
     live_at = int(get_setting("last_live_stats_at") or 0)
-    live_fresh = live_status == "active" and match_id and live_at and now_ts - live_at <= 120
-    active_check_fresh = not active_error and active_age is not None and active_age <= ACTIVE_CHECK_MAX_AGE
-    if match_id and live_status in {"active", "pending", "retry", "connecting"} and (live_fresh or active_check_fresh):
+    live_fresh = live_status == "active" and bool(match_id) and live_at and now_ts - live_at <= 120
+    active_fresh = not active_error and active_age is not None and active_age <= ACTIVE_CHECK_MAX_AGE
+
+    if match_id and live_status in {"active", "pending", "retry", "connecting"} and (live_fresh or active_fresh):
         if live_fresh:
-            live_raw = get_setting("last_live_stats_json") or "{}"
-            try:
-                stats = json.loads(live_raw)
-            except json.JSONDecodeError:
-                stats = {}
-            elapsed = int(stats.get("elapsed_seconds", 0) or 0)
-            await update.effective_message.reply_text(
-                f"🔴 Петек сейчас в матче {match_id}.\n"
-                f"Live-обновление: {now_ts-live_at} сек. назад; время матча {elapsed//60:02d}:{elapsed%60:02d}.\n"
-                "Да, на этот раз он действительно в катке."
-            )
+            await update.effective_message.reply_text(f"🔴 Петек сейчас в матче Deadlock {match_id}. Live-данные обновлялись {now_ts-live_at} сек. назад.")
         else:
-            await update.effective_message.reply_text(
-                f"🔴 Петек сейчас в матче {match_id}.\n"
-                "Сам матч подтверждён API, но live-статистика пока не поступает."
-            )
-        return
-    if not active_check_fresh:
-        await update.effective_message.reply_text(
-            "Сейчас не могу надёжно подтвердить, играет ли Петек: проверка активных матчей устарела или API вернул ошибку.\n"
-            "Не буду выдавать старую запись за текущий статус."
-        )
+            await update.effective_message.reply_text(f"🔴 Петек сейчас в матче Deadlock {match_id}. Матч найден, но live-статистика пока недоступна.")
         return
 
+    if summary:
+        lines = [summary]
+        if state.get("game") == "Deadlock":
+            if live_fresh:
+                lines.append(f"Матч подтверждён: {match_id}. Live-данные обновлялись {now_ts-live_at} сек. назад.")
+            elif match_id and live_status in {"pending", "retry", "connecting"} and active_fresh:
+                lines.append(f"Матч найден: {match_id}, но live-статистика пока недоступна.")
+            elif active_fresh:
+                lines.append("Steam или Discord показывает Deadlock, но конкретный матч пока не найден.")
+            else:
+                lines.append("Запуск игры подтверждён, состояние конкретного матча пока неизвестно.")
+        await update.effective_message.reply_text("\n".join(lines))
+        return
+
+    if not active_fresh:
+        await update.effective_message.reply_text(
+            "Пока не могу надёжно подтвердить текущую активность Петека.\n"
+            "Последняя проверка матчей устарела или источник временно недоступен. Старую запись за текущий статус не выдаю."
+        )
+        return
     rows = fetch_recent_matches(1)
     if not rows:
-        await update.effective_message.reply_text("Последний матч пока неизвестен: база ждёт успешной синхронизации.")
+        await update.effective_message.reply_text("Свежей активности пока не видно, а история матчей ещё не синхронизировалась.")
         return
-    last = int(rows[0][1])
+    last = int(rows[0][1]) + int(rows[0][7] or 0)
     hours = max(0, int((now_ts - last) / 3600))
     if hours < 24:
-        text = f"Последний матч в сохранённой истории начался примерно {hours} ч. назад. Свежая проверка активного списка сейчас не показывает текущую катку."
+        await update.effective_message.reply_text(f"Сейчас активная игра не подтверждена. Последний сохранённый матч начался примерно {hours} ч. назад.")
     else:
-        days = hours // 24
-        text = f"Последний матч в сохранённой истории был примерно {days} дн. назад. Свежая проверка активного списка сейчас не показывает текущую катку."
-    sync = int(get_setting('last_history_sync_at') or 0)
-    if not sync or now_ts - sync > POLL_SECONDS*3:
-        text += "\n⚠️ История давно не обновлялась — время последней игры может быть устаревшим."
-    await update.effective_message.reply_text(text)
+        await update.effective_message.reply_text(f"Сейчас активная игра не подтверждена. Последний сохранённый матч был примерно {hours // 24} дн. назад.")
 
 
 async def cmd_last(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1838,6 +2060,9 @@ async def cmd_stickers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if activity_confirms_deadlock():
+        await update.effective_message.reply_text("Петек уже в Deadlock по свежему подтверждению Steam или Discord. Звать его не нужно — он уже нашёл себе занятие. 😏")
+        return
     active_check = int(get_setting("active_match_checked_at") or 0)
     active_age = int(datetime.now(timezone.utc).timestamp()) - active_check if active_check else None
     live_status = get_setting("live_stream_status") or "ожидание"
@@ -1850,7 +2075,8 @@ async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not rows:
         await update.effective_message.reply_text("Пока не знаю, когда Петек играл в последний раз. Жду синхронизацию истории.")
         return
-    hours = max(0, int((datetime.now(LOCAL_TZ).timestamp() - rows[0][1]) / 3600))
+    last_played = int(rows[0][1]) + int(rows[0][7] or 0)
+    hours = max(0, int((datetime.now(LOCAL_TZ).timestamp() - last_played) / 3600))
     if hours < 24:
         await update.effective_message.reply_text(f"Петек играл недавно — примерно {hours} ч. назад. Не мешаю, пусть пока переваривает матч.")
     else:
@@ -1890,7 +2116,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка синхронизации: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
         f"Стикеров в коллекции: {sticker_count}\n"
         f"Discord Radar: {'подключён' if get_setting('discord_connected') == '1' else ('токен задан, но не подключён' if DISCORD_BOT_TOKEN else 'не настроен')}\n"
-        f"Steam Radar: {'включён (необязательный)' if STEAM_API_KEY else 'отключён — ключ не требуется'}; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
+        f"Steam Radar: {'включён' if STEAM_API_KEY else 'не настроен — требуется личный STEAM_API_KEY'}; проверка {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
         f"Напоминание после перерыва: от {INACTIVITY_NUDGE_HOURS} часов."
     )
 
@@ -1912,8 +2138,8 @@ async def inactivity_nudge_loop(app: Application):
                     and not get_setting("active_match_error")
                     and active_status == "idle"
                 )
-                if rows and data_fresh:
-                    last_play = int(rows[0][1])
+                if rows and data_fresh and not activity_confirms_deadlock():
+                    last_play = int(rows[0][1]) + int(rows[0][7] or 0)
                     hours_away = (now.timestamp() - last_play) / 3600
                     last_nudge = int(get_setting("last_inactivity_nudge_at") or 0)
                     since_nudge = (now.timestamp() - last_nudge) / 3600 if last_nudge else 999999
@@ -1972,7 +2198,7 @@ async def post_init(app: Application):
     if STEAM_API_KEY:
         app.bot_data["steam_presence_task"] = asyncio.create_task(steam_presence_loop(app))
     if DISCORD_BOT_TOKEN:
-        app.bot_data["discord_presence_task"] = asyncio.create_task(run_discord_presence(app))
+        app.bot_data["discord_presence_task"] = asyncio.create_task(discord_presence_supervisor(app))
 
 
 async def post_shutdown(app: Application):
@@ -2018,7 +2244,7 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, collect_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.3 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.5 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

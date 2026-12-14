@@ -1,6 +1,6 @@
-PETEK TRACKER 4.3 — RAILWAY VARIABLES
+PETEK TRACKER 4.5 — RAILWAY VARIABLES
 
-ОБЯЗАТЕЛЬНЫЕ (уже существующие значения НЕ ПЕРЕЗАПИСЫВАТЬ):
+ОБЯЗАТЕЛЬНЫЕ (сохрани существующие значения):
 BOT_TOKEN=токен Telegram-бота
 GROQ_API_KEY=ключ Groq
 GROQ_MODEL=openai/gpt-oss-20b
@@ -8,25 +8,30 @@ DEADLOCK_ACCOUNT_ID=1139961687
 DATABASE_PATH=/data/petek_tracker.sqlite3
 TIMEZONE=Europe/Moscow
 
-DISCORD RADAR + GO LIVE (добавить):
+DISCORD (уже настроено):
 DISCORD_BOT_TOKEN=токен Discord-бота
 DISCORD_USER_ID=634943723062558730
 DISCORD_NOTIFY_STATUS=true
-# Voice State events включены в коде; privileged intent не требуется. Presence Intent должен быть включён в Portal.
-# Необязательно: ограничить обработку одним сервером
-# DISCORD_GUILD_ID=цифровой_ID_вашего_сервера
+# Необязательно: ID общего сервера, чтобы ограничить мониторинг одним сервером
+# DISCORD_GUILD_ID=ID_ВАШЕГО_СЕРВЕРА
+# В Developer Portal включить Presence Intent. Members Intent в этом проекте оставлен выключенным.
 
-DEADLOCK (Steam API Key не нужен):
+STEAM (необязательно, но полезно для быстрого определения запущенной игры):
+STEAM_API_KEY=личный Steam Web API Key
+STEAM_ID64=76561199100227415
+STEAM_POLL_SECONDS=45
+# GetPlayerSummaries требует личный ключ; gameid=1422450 означает Deadlock.
+
+DEADLOCK API:
 POLL_SECONDS=420
 LIVE_POLL_SECONDS=20
 LIVE_QUERY_TABLE=player_controller
-# Необязательно: ключ Deadlock API увеличивает доступную долю очереди/лимитов
-# DEADLOCK_API_KEY=
+# DEADLOCK_API_KEY необязателен. Не включать force_refetch.
 
-ИИ И ПАМЯТЬ:
+ИИ:
 AI_HISTORY_LIMIT=12
 AI_MAX_REPLY_TOKENS=320
-AI_REPLY_COOLDOWN=4
+AI_REPLY_COOLDOWN=3
 STICKER_REPLY_COOLDOWN=900
 
 ПРОЧЕЕ:
@@ -35,6 +40,4 @@ INACTIVITY_NUDGE_HOURS=48
 INACTIVITY_REPEAT_HOURS=72
 LOG_LEVEL=INFO
 
-STEAM_API_KEY НЕ НУЖЕН. Не создавай переменную STEAM_API_KEY, пока не решишь подключить Steam позднее.
-Сохрани Railway Volume с Mount Path /data — там база, история, привязка группы и накопленные стикеры.
-Никогда не отправляй токены в чат и не добавляй их в GitHub. Если секрет уже попадал в переписку/публичный репозиторий — отзови его и выпусти новый.
+Не перезаписывай секреты, если они уже заданы. Не публикуй токены в GitHub/чате. Не удаляй Railway Volume /data.
