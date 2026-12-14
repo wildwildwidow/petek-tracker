@@ -1,57 +1,43 @@
-PETEK TRACKER 4.1 — DEADLOCK + STEAM + DISCORD RADAR
+PETEK TRACKER 4.2 — DISCORD + DEADLOCK + GROQ
 
-ЧТО ДОБАВЛЕНО
-- Discord Gateway подключается отдельным официальным bot account и принимает Presence Update для указанного Discord User ID.
-- Видит отображаемые Discord-статус и Rich Presence: игры, стримы, прослушивание/просмотр — только если Discord передаёт их боту.
-- В Telegram пишет о заметном запуске/завершении игры или стрима и о смене online/offline статуса; музыкальные и прочие мелкие изменения сохраняет для контекста ИИ без спама.
-- Steam Radar опрашивает публичный Steam-профиль раз в 60 секунд: online/offline и запущенная игра, если Steam показывает эти данные.
-- ИИ получает снапшоты Steam/Discord с отметкой свежести и обязан отличать подтверждённые данные от догадок.
-- Добавлена команда /discord для диагностики Discord-соединения.
-- Существующие Telegram, Groq, Deadlock, SQLite, команды и Railway Volume сохранены.
+НАЗНАЧЕНИЕ
+Бот наблюдает только за указанным участником Discord (по User ID), использует публичные данные Deadlock API и комментирует подтверждённые события в Telegram. Steam API Key для этой версии не нужен.
 
-ВАЖНЫЕ ОГРАНИЧЕНИЯ
-- Discord Presence требует включённый Presence Intent в Developer Portal и доступного события от общего сервера. Discord может скрывать активность; отсутствие события не означает, что Петек офлайн.
-- В коде используется Discord raw presence update: для него достаточно Presence Intent; Message Content и чтение переписок не включаются.
-- Бот отслеживает только один заданный Discord User ID, а не всех участников.
-- Steam API показывает только доступные публичные поля. Если профиль или игровая активность скрыты настройками приватности, бот не сможет их восстановить.
-- Steam опрашивается раз в минуту; это не «секунда в секунду». Deadlock live-данные по-прежнему зависят от API и наличия доступного live-потока.
-- Название игры не означает, что известны действия внутри неё. Матчевые действия, покупки и решения можно утверждать только при наличии соответствующих live-данных.
-- Используй мониторинг с ведома Петека; не пытайся обходить его настройки приватности. Бот не читает личные сообщения Discord и не устанавливается на компьютер Петека.
+ИСТОЧНИКИ
+1) Discord Gateway — получает Presence Update выбранного участника: online/idle/dnd/offline и передаваемые Discord активности (игры, стримы, музыка и т.п.). События приходят только если Discord их передаёт; скрытую активность бот не раскрывает.
+2) Deadlock API — история матчей, результаты и доступный список активных матчей. Live query запускается только когда API подтвердил матч и доступен live-источник.
+3) Groq — отвечает в Telegram-группе, использует краткую историю чата и снапшоты источников с возрастом данных.
+4) SQLite — хранит матчевую историю, контекст, настройки, последние статусы и стикеры. Требуется постоянный Railway Volume на /data.
 
-ЧТО ДОБАВИТЬ В RAILWAY → VARIABLES
-Обязательное для Discord Radar:
-DISCORD_BOT_TOKEN=токен Discord-бота (держи в секрете)
-DISCORD_USER_ID=634943723062558730
+ЧТО ВАЖНО
+- Discord не является универсальным трекером всех приложений. Показывается только Rich Presence/активность, которую Discord фактически передаёт.
+- Raw Presence Update использует GUILD_PRESENCES. В этой конфигурации включён только Presence Intent; Message Content и чтение переписок Discord не используются.
+- В Discord Developer Portal включи Presence Intent. Не включай Message Content Intent для этой задачи.
+- Бот должен быть на общем сервере с Петьком. Не выдавай Administrator.
+- Если Discord-бот подключён, но ещё не получил Presence Update, /radar покажет ожидание первого события. Для проверки Пётек может добровольно сменить статус/запустить приложение, отображающее активность.
+- Отсутствие Discord-события не означает, что Пётек офлайн.
+- Deadlock API может задерживать/ограничивать данные. При 429/503/504 бот учитывает Retry-After и не выдаёт устаревшие сведения за текущие.
+- Публичные live-данные Deadlock могут отставать от реального времени; точность зависит от Valve/API и доступности demo.
+- Steam Radar выключен. STEAM_API_KEY и Steam-профиль сейчас не требуются; можно подключить позднее.
+- Бот не устанавливается на компьютер Петека, не читает личные сообщения Discord и не обходит настройки приватности.
 
-Обязательное для Steam Radar:
-STEAM_API_KEY=ключ Steam Web API
-STEAM_ID64=76561199100227415
-
-Необязательное:
-DISCORD_GUILD_ID=ID общего сервера (если задан, события принимаются только с него)
-DISCORD_NOTIFY_STATUS=true
-STEAM_POLL_SECONDS=60
-
-Остальные значения см. RAILWAY_VARIABLES.txt. Не меняй существующие BOT_TOKEN и GROQ_API_KEY, если Telegram-бот уже работает. Не загружай .env или секреты в GitHub. Сохрани Railway Volume с Mount Path /data.
-
-КАК ПОЛУЧИТЬ STEAM API KEY
-1. Открой https://steamcommunity.com/dev/apikey.
-2. Войди в Steam под своим аккаунтом.
-3. Зарегистрируй Web API Key (для домена можно указать localhost, если форма требует значение).
-4. Добавь полученный ключ только в Railway → Variables как STEAM_API_KEY. Не отправляй его в чат и не добавляй в GitHub.
-
-ОБНОВЛЕНИЕ НА GITHUB / RAILWAY
+УСТАНОВКА
 1. Распакуй архив.
-2. В GitHub открой репозиторий бота.
-3. Замени bot.py, requirements.txt, README_RU.txt, RAILWAY_VARIABLES.txt и .env.example файлами из архива.
-4. Commit changes. Дождись нового Deploy в Railway.
-5. В Railway → Variables добавь DISCORD_BOT_TOKEN, DISCORD_USER_ID, STEAM_API_KEY и STEAM_ID64. Существующие переменные не удаляй.
-6. Проверь, что Volume /data остался подключён.
-7. В Telegram-группе выполни /setgroup (если группа уже подключена, повторная команда безопасна), затем /health и /discord.
-8. Для проверки Discord попроси Петека сменить игру/статус или запустить игру заново, чтобы Discord отправил новое событие. Для проверки Steam дождись первого опроса (до 60 секунд), затем используй /health.
+2. Замени в GitHub-репозитории файлы bot.py, requirements.txt, README_RU.txt, RAILWAY_VARIABLES.txt и .env.example.
+3. Сделай Commit changes и дождись Deploy в Railway.
+4. В Railway → Variables добавь DISCORD_BOT_TOKEN и DISCORD_USER_ID=634943723062558730. Существующие BOT_TOKEN, GROQ_API_KEY, DEADLOCK_ACCOUNT_ID не меняй.
+5. Убедись, что Volume подключён к /data. Не удаляй его.
+6. В Telegram-группе выполни /setgroup (если уже привязана — повтор безопасен), затем /health, /discord и /radar.
 
-КОМАНДЫ
-/start, /help, /setgroup, /ai, /forgetai, /health, /discord, /wr, /stats, /last, /career, /activity, /review, /poke, /stickers
+ПРОВЕРКА
+- /health — общее состояние Telegram/ИИ/Deadlock.
+- /discord — состояние Discord Gateway и последнее событие.
+- /radar — единая сводка Discord, активного матча, live-потока и свежести истории.
+- /activity — отвечает, подтверждён ли матч сейчас, или статус неизвестен.
+- /stats, /last, /career, /wr — сохранённая статистика Deadlock.
+
+ПРАВИЛО ДИАГНОСТИКИ
+Сначала проверь /discord. Если токен задан и соединение есть, но событий нет, проверь, что Presence Intent включён и что Пётек действительно отображает активность в Discord. Затем проверь /radar и ошибки Deadlock. Не считать Deploy успешным доказательством работы всех источников.
 
 БЕЗОПАСНОСТЬ
-Никогда не помещай BOT_TOKEN, GROQ_API_KEY, DISCORD_BOT_TOKEN или STEAM_API_KEY в GitHub, код, скриншоты или чат. Если секрет публиковался, отзови его и создай новый.
+Никогда не помещай BOT_TOKEN, GROQ_API_KEY или DISCORD_BOT_TOKEN в GitHub, код, скриншоты или чат. Храни секреты только в Railway Variables. Если секрет раскрыт, немедленно отзови и создай новый.

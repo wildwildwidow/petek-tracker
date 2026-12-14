@@ -371,7 +371,7 @@ def petek_data_context():
         except (TypeError, ValueError, json.JSONDecodeError):
             lines.append("STEAM: сохранённый статус не удалось прочитать.")
     else:
-        lines.append("STEAM: снимка активности пока нет (проверь STEAM_API_KEY и доступность профиля).")
+        lines.append("STEAM: источник сейчас отключён; Steam API Key не настроен и для работы Discord + Deadlock не требуется.")
 
     # Discord presence is event-driven. Keep the last confirmed state and its age explicit.
     discord_raw = get_setting("discord_presence_json") or ""
@@ -1008,7 +1008,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.0"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.2"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1095,7 +1095,7 @@ async def watch_live_match(app, client, match, announce=False):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/4.0"}
+    headers = {"User-Agent": "PetekTracker/4.2"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1170,7 +1170,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/1.1"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.2"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1387,6 +1387,7 @@ async def run_discord_presence(app: Application):
         _save_json_setting("discord_presence_json", snapshot)
         set_setting("discord_error", "")
         set_setting("discord_last_event_at", snapshot["updated_at"])
+        set_setting("discord_event_count", int(get_setting("discord_event_count") or 0) + 1)
         chat_id = get_setting("group_chat_id")
         if not chat_id or not old_raw:
             return
@@ -1427,6 +1428,65 @@ async def run_discord_presence(app: Application):
             await client.close()
 
 
+async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Combined, freshness-aware status of the configured activity sources."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    discord_connected = get_setting("discord_connected") == "1"
+    discord_last = int(get_setting("discord_last_event_at") or 0)
+    discord_age = max(0, now - discord_last) if discord_last else None
+    discord_error = get_setting("discord_error") or "нет"
+    snap = {}
+    raw = get_setting("discord_presence_json") or ""
+    if raw:
+        try:
+            snap = json.loads(raw)
+        except json.JSONDecodeError:
+            snap = {}
+    activities = ", ".join(snap.get("activities") or []) or "активность не отображается"
+    if not DISCORD_BOT_TOKEN:
+        discord_line = "не настроен — нет DISCORD_BOT_TOKEN"
+    elif not discord_connected:
+        discord_line = f"не подключён; ошибка: {discord_error[:140]}"
+    elif discord_age is None:
+        discord_line = "подключён, ждёт первого Presence Update"
+    else:
+        freshness = f"событие {discord_age} сек. назад" if discord_age <= 900 else f"последнее событие устарело ({discord_age // 60} мин. назад)"
+        discord_line = f"подключён; {freshness}; статус: {snap.get('status', 'неизвестен')}; {activities[:220]}"
+
+    checked = int(get_setting("active_match_checked_at") or 0)
+    check_age = max(0, now - checked) if checked else None
+    active_error = get_setting("active_match_error") or ""
+    match_id = get_setting("last_live_match_id") or ""
+    live_status = get_setting("live_stream_status") or "ожидание"
+    live_at = int(get_setting("last_live_stats_at") or 0)
+    live_age = max(0, now - live_at) if live_at else None
+    if active_error:
+        deadlock_line = f"ошибка проверки активного матча: {active_error[:160]}"
+    elif check_age is None:
+        deadlock_line = "ожидает первой проверки"
+    elif check_age > ACTIVE_CHECK_MAX_AGE:
+        deadlock_line = f"проверка устарела ({check_age} сек. назад); текущий статус неизвестен"
+    elif match_id and live_status in {"active", "pending", "retry", "connecting"}:
+        deadlock_line = f"матч {match_id}; поток: {live_status}; live-данные: {str(live_age) + ' сек. назад' if live_age is not None else 'ещё не поступили'}"
+    else:
+        deadlock_line = "свежая проверка не подтвердила активный матч"
+
+    history_at = int(get_setting("last_history_sync_at") or 0)
+    history_age = max(0, now - history_at) if history_at else None
+    history_error = get_setting("last_history_sync_error") or ""
+    history_line = (f"ошибка: {history_error[:140]}" if history_error else
+                    (f"обновлена {history_age // 60} мин. назад" if history_age is not None else "ещё не синхронизировалась"))
+    await update.effective_message.reply_text(
+        "🛰 PETEK RADAR — СВОДКА ИСТОЧНИКОВ\n\n"
+        f"Discord: {discord_line}\n\n"
+        f"Deadlock: {deadlock_line}\n"
+        f"История матчей: {history_line}\n"
+        "Steam: отключён; ключ не нужен.\n\n"
+        f"Discord-событий принято: {get_setting('discord_event_count') or '0'}\n"
+        "Важно: если источник не прислал свежих данных, статус считается неизвестным, а не офлайн."
+    )
+
+
 async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
     connected = int(get_setting("discord_connected_at") or 0)
     last_event = int(get_setting("discord_last_event_at") or 0)
@@ -1463,7 +1523,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "а после матча присылаю итог.\n\n"
         "Я также умею общаться через ИИ: отвечать на сообщения, обсуждать Deadlock, спорить по делу "
         "и пересматривать мнение, если меня убедили.\n\n"
-        "Команды: /setgroup, /stats, /last, /career, /activity, /wr, /review, /health, /discord, /ai, /forgetai, /help."
+        "Команды: /setgroup, /stats, /last, /career, /activity, /radar, /wr, /review, /health, /discord, /ai, /forgetai, /help."
     )
 
 
@@ -1487,6 +1547,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/activity — сколько времени Петек не играл\n"
         "/health — состояние бота и мониторинга\n"
         "/discord — диагностика Discord Radar\n"
+        "/radar — общая сводка Discord и Deadlock с проверкой свежести данных\n"
         "/review — разбор последних матчей по доступной статистике\n"
         "/poke — проверить перерыв Петека и позвать его обратно\n"
         "/stickers — состояние коллекции стикеров\n"
@@ -1730,7 +1791,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка синхронизации: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
         f"Стикеров в коллекции: {sticker_count}\n"
         f"Discord Radar: {'подключён' if get_setting('discord_connected') == '1' else ('токен задан, но не подключён' if DISCORD_BOT_TOKEN else 'не настроен')}\n"
-        f"Steam Radar: {'ключ задан' if STEAM_API_KEY else 'нет ключа'}; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
+        f"Steam Radar: {'включён (необязательный)' if STEAM_API_KEY else 'отключён — ключ не требуется'}; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
         f"Напоминание после перерыва: от {INACTIVITY_NUDGE_HOURS} часов."
     )
 
@@ -1848,6 +1909,7 @@ def main():
     app.add_handler(CommandHandler("activity", cmd_activity))
     app.add_handler(CommandHandler("health", cmd_health))
     app.add_handler(CommandHandler("discord", cmd_discord))
+    app.add_handler(CommandHandler("radar", cmd_radar))
     app.add_handler(CommandHandler("review", cmd_review))
     app.add_handler(CommandHandler("stickers", cmd_stickers))
     app.add_handler(CommandHandler("poke", cmd_poke))
@@ -1856,7 +1918,7 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, collect_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.1 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.2 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 
