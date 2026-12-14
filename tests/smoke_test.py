@@ -62,6 +62,15 @@ assert bot.steam_id_matches("76561199100227415")
 assert not bot.steam_id_matches("123")
 assert bot.player_is_petek({"account_id": 1139961687})
 assert bot.active_matches_from_payload({"matches": [{"match_id": 1}]}) == [{"match_id": 1}]
+# Ingest signals wake a quota wait early, without bypassing the API quota.
+async def _test_ingest_wakeup():
+    bot.RECENT_MATCH_EVENT.clear()
+    asyncio.get_running_loop().call_soon(bot.RECENT_MATCH_EVENT.set)
+    woke = await bot.wait_for_history_window(30)
+    assert woke is True
+    assert not bot.RECENT_MATCH_EVENT.is_set()
+    assert await bot.wait_for_history_window(0) is False
+asyncio.run(_test_ingest_wakeup())
 for key, asset in bot.PANEL_IMAGES.items():
     assert asset.is_file(), f"Missing panel image: {key} -> {asset}"
 
@@ -454,6 +463,35 @@ async def test_group_routing():
     assert "помоги с Deadlock" in calls[0][-1]["content"], "Пустое сообщение после удаления @ должно получить fallback-запрос"
 
 
+async def test_ai_no_response_fallback():
+    assert bot.ai_answer_is_nonresponse("(No response)")
+    assert bot.ai_answer_is_nonresponse("нет ответа")
+    assert not bot.ai_answer_is_nonresponse("ПЕТЕК сейчас в Deadlock")
+    bot.GROQ_API_KEY = "smoke-test-key"
+    bot.get_setting = lambda key: "-100123" if key == "group_chat_id" else None
+    bot.get_ai_history = lambda chat_id: []
+    bot.petek_data_context = lambda: "Актуальный тестовый снимок: Deadlock запущен, матч не подтверждён."
+    bot.save_ai_message = lambda *args: None
+    bot.current_activity_snapshot = lambda: {"game": "Deadlock", "discord_online": True}
+    bot.fetch_recent_matches = lambda limit: []
+    calls = []
+    async def empty_groq(messages, temperature=0.85):
+        calls.append(messages)
+        return "(No response)"
+    bot.groq_completion = empty_groq
+    async def fake_reply(message, answer, telegram_bot):
+        await message.reply_text(answer)
+    bot.reply_formatted = fake_reply
+    user = SimpleNamespace(is_bot=False, full_name="Тест", username="tester")
+    chat = SimpleNamespace(id=-100123, type="supergroup")
+    context = SimpleNamespace(bot=FakeBot(), bot_data={"bot_username": "PetekTrackerBot"})
+    tagged = FakeMessage("@PetekTrackerBot чё там петек", chat, user)
+    await bot.ai_group_reply(SimpleNamespace(effective_message=tagged, effective_user=user, effective_chat=chat), context)
+    assert len(calls) == 2, "На неответ модели должен последовать повторный запрос"
+    assert tagged.replies and "Deadlock отображается как запущенный" in tagged.replies[0], tagged.replies
+    assert "No response" not in tagged.replies[0]
+
+
 async def test_activity_message_has_one_subject():
     sent = []
     bot.get_setting = lambda key: "-100123" if key == "group_chat_id" else None
@@ -493,6 +531,7 @@ asyncio.run(test_live_sse_stream_end_to_end())
 asyncio.run(test_panel_transitions())
 asyncio.run(test_match_result_message_name_once())
 asyncio.run(test_group_routing())
+asyncio.run(test_ai_no_response_fallback())
 asyncio.run(test_activity_message_has_one_subject())
 asyncio.run(test_activity_transition_has_one_subject())
 
@@ -509,4 +548,4 @@ assert "ИИ доступен по прямому @упоминанию" in home
 review_source = source[source.index("async def cmd_review"):source.index("async def cmd_poke")]
 assert review_source.count('parse_mode="HTML"') >= 2
 
-print("OK: Telegram routing, AI mention-only behavior, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
+print("OK: Telegram routing, AI mention-only behavior and nonresponse fallback, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
