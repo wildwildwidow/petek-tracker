@@ -1,4 +1,4 @@
-PETEK TRACKER 4.2 — RAILWAY VARIABLES
+PETEK TRACKER 4.3 — RAILWAY VARIABLES
 
 ОБЯЗАТЕЛЬНЫЕ (уже существующие значения НЕ ПЕРЕЗАПИСЫВАТЬ):
 BOT_TOKEN=токен Telegram-бота
@@ -8,10 +8,11 @@ DEADLOCK_ACCOUNT_ID=1139961687
 DATABASE_PATH=/data/petek_tracker.sqlite3
 TIMEZONE=Europe/Moscow
 
-DISCORD RADAR (добавить):
+DISCORD RADAR + GO LIVE (добавить):
 DISCORD_BOT_TOKEN=токен Discord-бота
 DISCORD_USER_ID=634943723062558730
 DISCORD_NOTIFY_STATUS=true
+# Voice State events включены в коде; privileged intent не требуется. Presence Intent должен быть включён в Portal.
 # Необязательно: ограничить обработку одним сервером
 # DISCORD_GUILD_ID=цифровой_ID_вашего_сервера
 

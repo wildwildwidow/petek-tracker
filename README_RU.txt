@@ -1,20 +1,20 @@
-PETEK TRACKER 4.2 — DISCORD + DEADLOCK + GROQ
+PETEK TRACKER 4.3 — DISCORD PRESENCE + GO LIVE + DEADLOCK + GROQ
 
 НАЗНАЧЕНИЕ
 Бот наблюдает только за указанным участником Discord (по User ID), использует публичные данные Deadlock API и комментирует подтверждённые события в Telegram. Steam API Key для этой версии не нужен.
 
 ИСТОЧНИКИ
-1) Discord Gateway — получает Presence Update выбранного участника: online/idle/dnd/offline и передаваемые Discord активности (игры, стримы, музыка и т.п.). События приходят только если Discord их передаёт; скрытую активность бот не раскрывает.
+1) Discord Gateway — получает Presence Update выбранного участника: online/idle/dnd/offline и передаваемые активности профиля (игры, Rich Presence, музыка и т.п.). Дополнительно получает Voice State Update: вход/выход из голосового канала и флаг self_stream, который Discord использует для Go Live/демонстрации экрана. Содержимое экрана, звук и личные сообщения боту недоступны.
 2) Deadlock API — история матчей, результаты и доступный список активных матчей. Live query запускается только когда API подтвердил матч и доступен live-источник.
 3) Groq — отвечает в Telegram-группе, использует краткую историю чата и снапшоты источников с возрастом данных.
 4) SQLite — хранит матчевую историю, контекст, настройки, последние статусы и стикеры. Требуется постоянный Railway Volume на /data.
 
 ЧТО ВАЖНО
-- Discord не является универсальным трекером всех приложений. Показывается только Rich Presence/активность, которую Discord фактически передаёт.
-- Raw Presence Update использует GUILD_PRESENCES. В этой конфигурации включён только Presence Intent; Message Content и чтение переписок Discord не используются.
-- В Discord Developer Portal включи Presence Intent. Не включай Message Content Intent для этой задачи.
+- Discord не является универсальным трекером всех приложений. Показывается только Rich Presence/активность, которую Discord фактически передаёт. Флаг Go Live показывает факт демонстрации, но не название окна/игры и не изображение экрана.
+- Raw Presence Update использует GUILD_PRESENCES. Голосовые события используют обычный VOICE_STATES intent (не privileged). Message Content и чтение переписок Discord не используются.
+- В Discord Developer Portal включи Presence Intent. Не включай Message Content Intent для этой задачи. Для приватного голосового канала выдай роли бота View Channel; Administrator не нужен.
 - Бот должен быть на общем сервере с Петьком. Не выдавай Administrator.
-- Если Discord-бот подключён, но ещё не получил Presence Update, /radar покажет ожидание первого события. Для проверки Пётек может добровольно сменить статус/запустить приложение, отображающее активность.
+- /discord теперь отдельно показывает профильную активность и Go Live. Для проверки после Deploy Пётек может один раз выключить/включить демонстрацию экрана или переподключиться к голосовому каналу: это создаст новое voice-событие. На reconnect бот также пытается восстановить текущий voice state из доступного списка сервера.
 - Отсутствие Discord-события не означает, что Пётек офлайн.
 - Deadlock API может задерживать/ограничивать данные. При 429/503/504 бот учитывает Retry-After и не выдаёт устаревшие сведения за текущие.
 - Публичные live-данные Deadlock могут отставать от реального времени; точность зависит от Valve/API и доступности demo.
@@ -27,7 +27,7 @@ PETEK TRACKER 4.2 — DISCORD + DEADLOCK + GROQ
 3. Сделай Commit changes и дождись Deploy в Railway.
 4. В Railway → Variables добавь DISCORD_BOT_TOKEN и DISCORD_USER_ID=634943723062558730. Существующие BOT_TOKEN, GROQ_API_KEY, DEADLOCK_ACCOUNT_ID не меняй.
 5. Убедись, что Volume подключён к /data. Не удаляй его.
-6. В Telegram-группе выполни /setgroup (если уже привязана — повтор безопасен), затем /health, /discord и /radar.
+6. В Telegram-группе выполни /setgroup (если уже привязана — повтор безопасен), затем /health, /discord и /radar. В /discord должна появиться отдельная строка голосового канала / демонстрации.
 
 ПРОВЕРКА
 - /health — общее состояние Telegram/ИИ/Deadlock.

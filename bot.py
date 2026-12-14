@@ -390,6 +390,20 @@ def petek_data_context():
     else:
         lines.append("DISCORD: бот подключён или ожидает первое событие активности; подтверждённого снимка пока нет.")
 
+    # Voice state is separate from Rich Presence: it can confirm joining a voice channel
+    # and, when Discord exposes it, an active Go Live screen stream (not its contents).
+    voice_raw = get_setting("discord_voice_json") or ""
+    if voice_raw:
+        try:
+            voice = json.loads(voice_raw)
+            voice_age = max(0, now_ts - int(voice.get("updated_at", 0)))
+            channel = voice.get("channel_name") or ("в голосовом канале" if voice.get("channel_id") else "не в голосовом канале")
+            stream = bool(voice.get("self_stream"))
+            camera = bool(voice.get("self_video"))
+            lines.append(f"DISCORD VOICE (последнее подтверждение {voice_age} сек. назад): {channel}; Go Live/демонстрация экрана: {'ДА' if stream else 'нет по последнему событию'}; камера: {'включена' if camera else 'выключена'}. Бот не получает изображение экрана или звук.")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            lines.append("DISCORD VOICE: сохранённое состояние не удалось прочитать.")
+
     lines.append("Правило ответов: на вопросы о победах/последнем матче/перерыве отвечай числами из этого снимка. Всегда обозначай охват как сохранённую историю. Не проси пользователя присылать статистику вручную.")
     return "\n".join(lines)
 
@@ -1332,6 +1346,7 @@ async def run_discord_presence(app: Application):
     intents = discord.Intents.none()
     intents.guilds = True
     intents.presences = True
+    intents.voice_states = True
     client = discord.Client(intents=intents)
 
     @client.event
@@ -1342,10 +1357,72 @@ async def run_discord_presence(app: Application):
         set_setting("discord_guild_count", len(guilds))
         set_setting("discord_error", "" if guilds else "Бот подключился, но не видит выбранный сервер")
         log.info("Discord connected as %s; visible guilds=%s", client.user, [f"{g.name}:{g.id}" for g in guilds])
+        # Hydrate the current voice state on every gateway reconnect. This catches a
+        # screen share that began before the bot connected, when Discord includes it.
+        for guild in guilds:
+            state = guild.voice_states.get(target_user_id)
+            if state is not None:
+                await save_voice_snapshot(guild.id, state.channel, state, notify=True, initial=True)
 
     @client.event
     async def on_disconnect():
         set_setting("discord_connected", "0")
+
+    async def save_voice_snapshot(guild_id, channel, voice_state, notify=True, initial=False):
+        now = int(datetime.now(timezone.utc).timestamp())
+        channel_id = getattr(channel, "id", None)
+        channel_name = getattr(channel, "name", None) or ("голосовой канал" if channel_id else None)
+        self_stream = bool(getattr(voice_state, "self_stream", False))
+        self_video = bool(getattr(voice_state, "self_video", False))
+        snapshot = {
+            "updated_at": now, "guild_id": str(guild_id),
+            "channel_id": str(channel_id) if channel_id else None,
+            "channel_name": channel_name, "self_stream": self_stream, "self_video": self_video,
+        }
+        old_raw = get_setting("discord_voice_json") or ""
+        old = {}
+        if old_raw:
+            try:
+                old = json.loads(old_raw)
+            except json.JSONDecodeError:
+                old = {}
+        _save_json_setting("discord_voice_json", snapshot)
+        set_setting("discord_voice_last_event_at", now)
+        set_setting("discord_voice_event_count", int(get_setting("discord_voice_event_count") or 0) + 1)
+        if not notify:
+            return
+        chat_id = get_setting("group_chat_id")
+        if not chat_id:
+            return
+        old_stream = bool(old.get("self_stream"))
+        old_channel = old.get("channel_id")
+        message = None
+        if self_stream and not old_stream:
+            message = f"📺 <b>Петек запустил демонстрацию экрана в Discord</b>"
+            if channel_name:
+                message += f"\nКанал: <b>{html.escape(str(channel_name))}</b>"
+            message += "\nСодержимое экрана боту недоступно; фиксируется только факт Go Live."
+        elif old_stream and not self_stream:
+            message = "⏹ <b>Петек завершил демонстрацию экрана в Discord.</b>"
+        elif channel_id and str(channel_id) != str(old_channel) and not initial:
+            message = f"🔊 <b>Петек подключился к голосовому каналу Discord</b>"
+            if channel_name:
+                message += f": <b>{html.escape(str(channel_name))}</b>"
+        elif old_channel and not channel_id:
+            message = "🔇 <b>Петек вышел из голосового канала Discord.</b>"
+        if message:
+            try:
+                await app.bot.send_message(chat_id=int(chat_id), text=message, parse_mode="HTML")
+            except Exception:
+                log.exception("Не удалось отправить Discord voice-событие в Telegram")
+
+    @client.event
+    async def on_voice_state_update(member, before, after):
+        if int(member.id) != target_user_id:
+            return
+        if allowed_guild_id is not None and int(member.guild.id) != allowed_guild_id:
+            return
+        await save_voice_snapshot(member.guild.id, after.channel, after, notify=True)
 
     @client.event
     async def on_raw_presence_update(payload):
@@ -1389,7 +1466,7 @@ async def run_discord_presence(app: Application):
         set_setting("discord_last_event_at", snapshot["updated_at"])
         set_setting("discord_event_count", int(get_setting("discord_event_count") or 0) + 1)
         chat_id = get_setting("group_chat_id")
-        if not chat_id or not old_raw:
+        if not chat_id:
             return
 
         new_game = next((a for a in activity_details if a["type"] in ("playing", "streaming")), None)
@@ -1453,6 +1530,16 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         freshness = f"событие {discord_age} сек. назад" if discord_age <= 900 else f"последнее событие устарело ({discord_age // 60} мин. назад)"
         discord_line = f"подключён; {freshness}; статус: {snap.get('status', 'неизвестен')}; {activities[:220]}"
 
+    voice_raw = get_setting("discord_voice_json") or ""
+    voice_line = "состояние ещё не получено"
+    if voice_raw:
+        try:
+            voice = json.loads(voice_raw)
+            channel = voice.get("channel_name") or ("в голосовом канале" if voice.get("channel_id") else "не в голосовом канале")
+            voice_line = f"{channel}; демонстрация экрана: {'ДА' if voice.get('self_stream') else 'нет по последнему событию'}; камера: {'ДА' if voice.get('self_video') else 'нет'}"
+        except json.JSONDecodeError:
+            voice_line = "ошибка чтения voice-состояния"
+
     checked = int(get_setting("active_match_checked_at") or 0)
     check_age = max(0, now - checked) if checked else None
     active_error = get_setting("active_match_error") or ""
@@ -1478,7 +1565,8 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     (f"обновлена {history_age // 60} мин. назад" if history_age is not None else "ещё не синхронизировалась"))
     await update.effective_message.reply_text(
         "🛰 PETEK RADAR — СВОДКА ИСТОЧНИКОВ\n\n"
-        f"Discord: {discord_line}\n\n"
+        f"Discord: {discord_line}\n"
+        f"Discord Voice: {voice_line}\n\n"
         f"Deadlock: {deadlock_line}\n"
         f"История матчей: {history_line}\n"
         "Steam: отключён; ключ не нужен.\n\n"
@@ -1500,6 +1588,15 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
             summary = f"статус: {data.get('status')}; {acts}"
         except json.JSONDecodeError:
             summary = "ошибка чтения снимка"
+    voice_raw = get_setting("discord_voice_json") or ""
+    voice_summary = "событий ещё не получали"
+    if voice_raw:
+        try:
+            voice = json.loads(voice_raw)
+            channel = voice.get("channel_name") or ("в голосовом канале" if voice.get("channel_id") else "не в голосовом канале")
+            voice_summary = f"{channel}; Go Live: {'ДА' if voice.get('self_stream') else 'нет по последнему событию'}; камера: {'ДА' if voice.get('self_video') else 'нет'}"
+        except json.JSONDecodeError:
+            voice_summary = "ошибка чтения voice-снимка"
     now = int(datetime.now(timezone.utc).timestamp())
     connected_text = datetime.fromtimestamp(connected, LOCAL_TZ).strftime("%H:%M:%S") if connected else "нет"
     event_text = f"{max(0, now-last_event)} сек. назад" if last_event else "нет"
@@ -1510,6 +1607,8 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Серверов видно: {get_setting('discord_guild_count') or 'нет данных'}\n"
         f"Последнее событие: {event_text}\n"
         f"Последняя активность: {summary[:700]}\n"
+        f"Голосовой канал / демонстрация: {voice_summary[:300]}\n"
+        f"Voice-событий принято: {get_setting('discord_voice_event_count') or '0'}\n"
         f"Ошибка: {error[:240]}"
     )
 
@@ -1537,7 +1636,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📈 Хранит статистику матчей, считает винрейт и дневные итоги.\n"
         "🧠 Отвечает на обычные сообщения с помощью ИИ, помнит недавний контекст и может пересматривать мнение.\n"
         "💬 Обсуждает Deadlock, тактику, героев и билды; генерирует разные комментарии к игровым событиям.\n"
-        "🛰 Получает доступную игровую активность Петека из Discord и Steam (если источники настроены и статус открыт).\n\n"
+        "🛰 Получает доступную игровую активность и Go Live Петека из Discord; анализирует матчи через Deadlock API.\n\n"
         "КОМАНДЫ\n"
         "/setgroup — подключить эту группу\n"
         "/wr — винрейт за сегодня; /wr YYYY-MM-DD — за дату\n"
@@ -1870,7 +1969,8 @@ async def post_init(app: Application):
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["daily_task"] = asyncio.create_task(daily_report_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
-    app.bot_data["steam_presence_task"] = asyncio.create_task(steam_presence_loop(app))
+    if STEAM_API_KEY:
+        app.bot_data["steam_presence_task"] = asyncio.create_task(steam_presence_loop(app))
     if DISCORD_BOT_TOKEN:
         app.bot_data["discord_presence_task"] = asyncio.create_task(run_discord_presence(app))
 
@@ -1918,7 +2018,7 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, collect_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.2 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.3 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 
