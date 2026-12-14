@@ -82,10 +82,10 @@ defined_commands = {node.name[4:] for node in module_ast.body
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("cmd_")}
 registered_commands = set(re.findall(r'CommandHandler\("([^"]+)"', source))
 assert defined_commands == registered_commands, (defined_commands - registered_commands, registered_commands - defined_commands)
-for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "last", "review", "poke", "roast", "radar", "discord", "health"):
+for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "music", "last", "review", "poke", "roast", "radar", "discord", "health"):
     assert f'CommandHandler("{command}"' in source, f"Command not registered: /{command}"
 help_source = source[source.index("async def cmd_help"):source.index("async def cmd_setgroup")]
-for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
+for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "music", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
     assert f"/{command}" in help_source, f"Help text omits /{command}"
 
 # Exercise SQLite initialization, insert, pending notification, and notification marking.
@@ -400,9 +400,9 @@ async def test_live_sse_stream_end_to_end():
 
 async def test_panel_transitions():
     old_keyboard, old_media, old_set, old_home = bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text
-    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review")}
+    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review", "music", "health")}
     saved = {}
-    bot.panel_keyboard = lambda: "keyboard"
+    bot.panel_keyboard = lambda active="home": "keyboard"
     bot.set_setting = lambda key, value: saved.__setitem__(key, str(value))
     bot.panel_home_text = lambda: "HOME VIEW"
     class Media:
@@ -418,7 +418,7 @@ async def test_panel_transitions():
         message_id = 456
         chat = SimpleNamespace(id=123, type="private")
     try:
-        for action in ("home", "activity", "matches", "stats", "review", "help"):
+        for action in ("home", "activity", "matches", "stats", "review", "music", "health", "help"):
             captured = {}
             class Query:
                 data = f"panel:{action}"
@@ -542,10 +542,11 @@ asyncio.run(test_activity_message_has_one_subject())
 asyncio.run(test_activity_transition_has_one_subject())
 
 # Premium panel navigation has no standalone AI-chat destination; AI remains mention-driven.
-panel_source = source[source.index("def panel_keyboard()"):source.index("def panel_image_for(")]
+panel_source = source[source.index("def panel_keyboard("):source.index("def panel_image_for(")]
 assert "panel:chat" not in panel_source
 assert "ИИ-чат" not in panel_source
 assert "chat" not in bot.PANEL_IMAGES
+assert "music" in bot.PANEL_IMAGES and "health" in bot.PANEL_IMAGES
 assert "WHERE steam_id IN (" in source[source.index("async def watch_live_match"):source.index("async def recently_fetched_loop")]
 home_source = source[source.index("def panel_home_text()"):source.index("def panel_image_for(")]
 assert "ИИ доступен по прямому @упоминанию" in home_source
@@ -556,9 +557,34 @@ assert review_source.count('parse_mode="HTML"') >= 2
 
 
 # General-purpose AI: direct mentions must not be restricted to Deadlock-only topics.
-assert "НЕ ограничен только игрой" in bot.AI_SYSTEM_PROMPT
-assert "бытовые, технические, учебные" in bot.AI_SYSTEM_PROMPT
+assert "полноценный универсальный ИИ-помощник" in bot.AI_SYSTEM_PROMPT
+assert "практически любые повседневные и профессиональные темы" in bot.AI_SYSTEM_PROMPT
+assert "ОСОБАЯ ЭКСПЕРТИЗА — DEADLOCK ОТ VALVE" in bot.AI_SYSTEM_PROMPT
+assert "макро- и микро-решения" in bot.AI_SYSTEM_PROMPT
+assert "не выдавай старые знания за сегодняшние" in bot.AI_SYSTEM_PROMPT
 assert "не своди их к игре" in source
 assert "ПОСЛЕДНИЕ СОХРАНЁННЫЕ МАТЧИ" in source
 
 print("OK: Telegram routing, AI mention-only behavior and nonresponse fallback, Steam IDs, SQLite migration, metadata enrichment, pending notification retry, live parsing, panel navigation")
+
+# Consent-gated activity journal records game/music sessions and summarizes observed time.
+with tempfile.TemporaryDirectory() as tmp:
+    bot.DB_PATH = str(Path(tmp) / "activity.sqlite3")
+    bot.init_db()
+    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = False
+    bot.sync_observed_activity_sessions({"game": "Deadlock", "music": "Artist — Track"})
+    assert bot.observed_activity_history(30) == []
+    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = True
+    bot.sync_observed_activity_sessions({"game": "Deadlock", "music": "Artist — Track"}, "test")
+    with bot.connect_db() as conn:
+        conn.execute("UPDATE activity_sessions SET started_at=started_at-3600")
+        conn.commit()
+    bot.sync_observed_activity_sessions({"game": "Another Game", "music": "Artist — Track"}, "test")
+    history = bot.observed_activity_history(30)
+    assert any(item["kind"] == "game" and item["label"] == "Deadlock" and item["seconds"] >= 3590 for item in history), history
+    assert any(item["kind"] == "music" and item["label"] == "Artist — Track" for item in history), history
+    state = {"game": "Deadlock", "music": "Artist — Track", "discord_online": True,
+             "voice_channel": None, "self_stream": False}
+    rendered = bot.render_activity_summary(state)
+    assert "играет в Deadlock" in rendered and "слушает Artist — Track" in rendered
+    bot.PETEK_EXTENDED_ACTIVITY_CONSENT = False
