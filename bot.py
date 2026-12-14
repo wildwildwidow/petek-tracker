@@ -30,7 +30,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "5.6"
+BOT_VERSION = "5.7"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -345,6 +345,17 @@ async def ai_image_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         configured_chat = get_setting("group_chat_id")
         if not configured_chat or str(chat.id) != str(configured_chat):
             return
+        bot_username = (context.bot.username or "").lower()
+        caption_for_route = (message.caption or "").lower()
+        replied_to_bot = bool(
+            message.reply_to_message
+            and message.reply_to_message.from_user
+            and message.reply_to_message.from_user.id == context.bot.id
+        )
+        mentioned_bot = bool(bot_username and f"@{bot_username}" in caption_for_route)
+        # Group images are private-to-bot unless the user explicitly tags or replies to it.
+        if not (replied_to_bot or mentioned_bot):
+            return
     photo = message.photo[-1] if message.photo else None
     document = message.document if message.document and (message.document.mime_type or "").startswith("image/") else None
     media = photo or document
@@ -623,28 +634,21 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     is_reply_to_bot = bool(message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == context.bot.id)
     bot_username = (context.bot.username or "").lower()
     is_mentioned = bool(bot_username and f"@{bot_username}" in user_text.lower())
-    is_directed = is_reply_to_bot or is_mentioned or user_text.lower().startswith(("бот", "петька трекер"))
-    looks_like_question = "?" in user_text or bool(re.search(r"\b(почему|зачем|как|что|когда|где|кто|можешь|помоги|объясни|оцени|разбери|посоветуй)\b", user_text, re.I))
-    is_petek_message = bool(
-        (user.username and user.username.lower() == PETEK_TG_USERNAME.lower())
-        or "петьк" in (user.full_name or "").lower()
-    )
+    is_directed = is_reply_to_bot or is_mentioned
 
     if chat.type in ("group", "supergroup"):
         configured_chat = get_setting("group_chat_id")
-        # If group hasn't been bound yet, still allow explicit mentions/replies so the AI is testable.
-        if configured_chat and str(chat.id) != str(configured_chat) and not is_directed:
+        # In groups the conversational AI is strictly opt-in: mention the bot or reply to its message.
+        if not is_directed:
             return
-        if not configured_chat and not is_directed:
+        if configured_chat and str(chat.id) != str(configured_chat):
             return
-        # The bot occasionally joins ordinary conversation; it reacts more often to Petek.
-        if not (is_directed or looks_like_question):
-            participation_chance = 0.10 if is_petek_message else 0.03
-            if random.random() > participation_chance:
-                return
+        if not configured_chat:
+            return
         now = asyncio.get_running_loop().time()
         previous = AI_LAST_REPLY.get(chat.id, 0.0)
-        if now - previous < AI_REPLY_COOLDOWN and not (is_directed or looks_like_question):
+        if now - previous < AI_REPLY_COOLDOWN:
+            await message.reply_text("Секунду, обрабатываю предыдущее обращение.")
             return
 
     display_name = user.full_name or user.username or "Участник"
@@ -660,23 +664,23 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
         answer = await groq_completion(messages)
         if not answer or answer.strip() == "[[SILENT]]" or answer.strip().startswith("[[SILENT]]"):
-            if is_directed or looks_like_question:
+            if is_directed:
                 forced = messages + [{"role": "system", "content": "Это прямой вопрос или обращение. Не молчи. Дай короткий, конкретный и полезный ответ по имеющимся данным. Если чего-то не знаешь, честно обозначь это."}]
                 answer = await groq_completion(forced, temperature=0.45)
             else:
                 return
         if not answer:
-            if is_directed or looks_like_question:
+            if is_directed:
                 await message.reply_text("Я на связи, но не смог сформировать ответ. Попробуй переформулировать вопрос.")
             return
         answer = answer.strip()
         if answer == "[[SILENT]]" or answer.startswith("[[SILENT]]"):
-            if is_directed or looks_like_question:
+            if is_directed:
                 answer = "Я здесь. Уточни, что именно разобрать — помогу по фактам, без выдумок."
             else:
                 return
         asks_about_petek = bool(re.search(r"пет[еёь]?к(?:а|у|е|ом)?|@reconsc1ous", user_text, flags=re.IGNORECASE))
-        if (asks_about_petek or is_petek_message) and PETEK_TG_USERNAME:
+        if asks_about_petek and PETEK_TG_USERNAME:
             mention = f"@{PETEK_TG_USERNAME}"
             if mention.lower() not in answer.lower():
                 answer = f"{mention} {answer}"
@@ -2314,7 +2318,7 @@ def panel_home_text():
     )
 
 
-async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _cmd_panel_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if not chat:
         return
@@ -2372,6 +2376,23 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
             set_setting(f"panel_pinned_{chat.id}", "1")
         except Exception as exc:
             log.info("Панель не удалось закрепить в чате %s (нужны права администратора): %s", chat.id, str(exc)[:180])
+
+
+async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Never leave /panel silently failing: log the full traceback and report a concise error."""
+    try:
+        await _cmd_panel_impl(update, context)
+    except Exception:
+        log.exception("Критическая ошибка команды /panel в чате %s", getattr(update.effective_chat, "id", "?"))
+        message = update.effective_message
+        if message:
+            try:
+                await message.reply_text(
+                    "⚠️ Не удалось открыть панель. Ошибка записана в Railway Logs. "
+                    "Проверь, что бот онлайн и у него есть право отправлять сообщения и фото."
+                )
+            except Exception:
+                log.exception("Не удалось отправить сообщение об ошибке /panel")
 
 
 async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
