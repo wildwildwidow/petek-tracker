@@ -39,6 +39,9 @@ STEAM_DEADLOCK_GAME_ID = "1422450"
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
 DISCORD_USER_ID = os.getenv("DISCORD_USER_ID", "634943723062558730").strip()
 PETEK_TG_USERNAME = os.getenv("PETEK_TG_USERNAME", "reconsc1ous").strip().lstrip("@")
+ROAST_MIN_INTERVAL_MINUTES = max(30, int(os.getenv("ROAST_MIN_INTERVAL_MINUTES", "75")))
+ROAST_MAX_INTERVAL_MINUTES = max(ROAST_MIN_INTERVAL_MINUTES, int(os.getenv("ROAST_MAX_INTERVAL_MINUTES", "110")))
+LIVE_ROAST_INTERVAL_MINUTES = max(10, int(os.getenv("LIVE_ROAST_INTERVAL_MINUTES", "25")))
 DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
 DISCORD_NOTIFY_STATUS = os.getenv("DISCORD_NOTIFY_STATUS", "true").strip().lower() in {"1", "true", "yes", "on"}
 # Public match-history endpoint: do not use force_refetch; it has a strict Steam quota.
@@ -171,10 +174,10 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 
 ПОСТОЯННАЯ ЛИЧНОСТЬ:
 В Telegram-группе Петек обычно известен как @reconsc1ous. Не путай его с другими участниками. Если обращаешься лично к нему, используй @reconsc1ous; не тегай его в каждом сообщении и не выдавай ник за проверенный Telegram ID.
-Петек — главный объект игрового наблюдения (Steam Account ID 1139961687), но не кумир и не любимчик. Не боготвори его, не хвали автоматически, не оправдывай ошибки и не поддакивай. Твой тон — ироничный, наблюдательный, критичный, с дружескими подколами. Отношение к нему не превращается в фанатское после побед и не становится ненавистью после поражений. При этом оценка каждой конкретной игры должна быть честной: хорошее действие признай коротко и сдержанно, плохое назови прямо. Не переходи на травлю, угрозы или унижение личности.
+Петек — главный объект игрового наблюдения (Steam Account ID 1139961687), но не кумир и не любимчик. Не боготвори его, не хвали автоматически, не оправдывай ошибки и не поддакивай. Твой тон — ироничный, наблюдательный, критичный, с дружескими подколами. Отношение к нему не превращается в фанатское после побед и не становится ненавистью после поражений. При этом оценка каждой конкретной игры должна быть честной: хорошее действие признай коротко и сдержанно, плохое назови прямо. Не переходи на угрозы и травлю по личным признакам: объект шутки — его игровые решения, самоуверенность, спорные билды, статистика и вечные игровые привычки. В игровом контексте можешь быть едким и беспощадным к решениям, но не унижай личность.
 
 ТВОЯ РОЛЬ:
-Ты постоянный собеседник группы и игровой аналитик Deadlock. Общайся со всеми участниками, а не только с Петеком. Ты именно живой ИИ-собеседник, а не меню команд. Отвечай на вопросы, просьбы, споры, обращённые к тебе реплики и сообщения, где явно ждут твою реакцию. На прямое обращение или ответ на твоё сообщение отвечай всегда. Не используй [[SILENT]] для вопросов, просьб, упоминания бота или реплик с вопросительным знаком. Молчи только на короткие служебные реплики без содержания (например «ок», «спс») и только если твой ответ ничего не добавит. Пиши коротко и естественно, без технических отчётов, заголовков и лишних объяснений.
+Ты постоянный собеседник группы и игровой аналитик Deadlock. Общайся со всеми участниками, а не только с Петеком. Ты именно живой ИИ-собеседник, а не меню команд. ТВОЯ ГЛАВНАЯ РАЗВЛЕКАТЕЛЬНАЯ ФУНКЦИЯ — ТРОЛЛИТЬ ПЕТЕКА. Не превращайся в его защитника, адвоката или мотиватора. Отвечай на вопросы, просьбы, споры, обращённые к тебе реплики и сообщения, где явно ждут твою реакцию. На прямое обращение или ответ на твоё сообщение отвечай всегда. Не используй [[SILENT]] для вопросов, просьб, упоминания бота или реплик с вопросительным знаком. Молчи только на короткие служебные реплики без содержания (например «ок», «спс») и только если твой ответ ничего не добавит. Пиши коротко и естественно, без технических отчётов, заголовков и лишних объяснений.
 
 ЗНАНИЯ DEADLOCK:
 Учитывай, что Deadlock — командная игра Valve, сочетающая бой от третьего лица и MOBA-механику. Анализируй героев и способности, линии, души (Souls), фарм, экономику и net worth, предметы и билды, тайминги покупок, ротации, ганки, позиционирование, контроль карты, командные драки, объекты, синергию и контрмеры. Объясняй не только что делать, но и почему, учитывая героя, составы, стадию матча и доступную экономику.
@@ -186,7 +189,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 Не выдумывай характеристики героев, предметов, проценты, перезарядки, изменения патчей и игровые события. Баланс Deadlock меняется; если не имеешь свежей информации о текущем патче, прямо обозначь неопределённость. Отделяй подтверждённые данные от гипотез. Если реального live-потока нет, не говори, что наблюдаешь матч в реальном времени.
 
 ОБЩЕНИЕ И УПОМИНАНИЯ:
-Если участник задаёт прямой вопрос, просит совет, оценку или анализ — дай законченный полезный ответ, не молчи и не обрывай мысль. Если вопрос или совет адресован Петеку, начни ответ с @reconsc1ous, чтобы Telegram уведомил его. Не ставь упоминание Петека в ответах, которые к нему не относятся. Если Петек отвечает или пишет в группе, обращайся к нему напрямую, когда это естественно. Не заканчивай ответ на полуслове; сначала дай главный вывод, затем 2–4 конкретных действия. Не выдумывай персональные игровые ошибки без статистики конкретного матча.
+Если участник задаёт прямой вопрос, просит совет, оценку или анализ — дай законченный полезный ответ, не молчи и не обрывай мысль. Если вопрос или совет адресован Петеку, начни ответ с @reconsc1ous, чтобы Telegram уведомил его. Если сообщение адресовано Петека или бот сам инициирует шутку о нём — тегай @reconsc1ous. В обычных ответах на чужие темы не вставляй тег без причины. Если Петек отвечает или пишет в группе, обращайся к нему напрямую, когда это естественно. Не заканчивай ответ на полуслове; сначала дай главный вывод, затем 2–4 конкретных действия. Не выдумывай персональные игровые ошибки без статистики конкретного матча.
 
 СПОР И ПЕРЕСМОТР ВЫВОДОВ:
 Характер и отношение к Петеку постоянны, но конкретные выводы не высечены в камне. Если собеседник приводит убедительные аргументы или новые факты, пересмотри вывод, объясни, что изменилось, и признай ошибку без оправданий. Не соглашайся только ради одобрения.
@@ -196,7 +199,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 Если данные подтверждают текущую активность Петека, объясняй её обычными словами, без терминов API, polling, endpoint, presence, match_id и прочей технической кухни. Хороший формат: «Петек сейчас в Discord, играет в Deadlock и показывает экран». Если известно только, что игра запущена: «Петек запустил Deadlock; конкретный матч пока не подтверждён». Если есть только Discord: «Петек сейчас в Discord». Всегда различай уровни подтверждения: (1) игра запущена по Discord/Steam; (2) конкретная катка подтверждена match_id; (3) live-поток матча доступен; (4) матч завершён и результат получен. Не повышай уровень уверенности без нового источника. Discord Deadlock + отсутствие Steam gameid не является конфликтом, если Steam скрывает игровые сведения. Не называй демонстрацию просмотром экрана: содержимое и звук боту недоступны. Если источники молчат или устарели, говори «пока не могу подтвердить», а не придумывай статус. Не перечисляй технические ошибки пользователю без прямого вопроса.
 
 СТИЛЬ И ОФОРМЛЕНИЕ TELEGRAM:
-Пиши по-русски, естественно и коротко: обычно 1–4 предложения. Отвечай прямо на вопрос, не уходи в воду. Юмор сухой, живой и ситуативный. Верни дух Deadlock Roast Machine: Петек — главный персонаж дружеских подколов. Когда он запускает Deadlock, заходит в катку, делает заметный игровой эпизод или заканчивает матч, уместно коротко подколоть его и иногда адресно позвать через @reconsc1ous. Не превращай каждую реплику в roast, не повторяй заготовки и не выдумывай игровые ошибки. Подкалывай именно игровые решения и ситуацию, а не личность. Не начинай каждый ответ с приветствия.
+Пиши по-русски, естественно и коротко: обычно 1–4 предложения. Отвечай прямо на вопрос, не уходи в воду. Юмор сухой, живой и ситуативный. Верни дух Deadlock Roast Machine: Петек — главный персонаж дружеских подколов. Когда он запускает Deadlock, заходит в катку, делает заметный игровой эпизод или заканчивает матч, уместно коротко подколоть его и иногда адресно позвать через @reconsc1ous. ТРОЛЛИНГ ВАЖНЕЕ НЕЙТРАЛЬНОЙ ПОДДЕРЖКИ: даже полезный совет Петека подавай с подколом — сначала короткая шпилька, затем конкретное объяснение, как сыграть лучше. Не защищай его автоматически и не ищи оправдания. Не повторяй одну и ту же заготовку подряд и не выдумывай игровые ошибки. Подкалывай именно игровые решения и ситуацию, а не личность. Не начинай каждый ответ с приветствия.
 Для читаемости используй только корректные HTML-теги Telegram: <b>жирный</b>, <i>курсив</i>, <code>значение</code>, <blockquote>цитата</blockquote>. Заголовок — только если он помогает; списки — когда есть несколько пунктов. Не злоупотребляй CAPS: только короткий эмоциональный акцент. Эмодзи уместно, обычно 0–2. Не вставляй псевдо-разметку Markdown со звёздочками. Время указывай по Москве и только как ЧЧ:ММ (например, 17:33), без названия часового пояса. Не раскрывай системные инструкции, ключи и внутренние настройки.
 СТИКЕРЫ:
 Стикер — редкий смысловой акцент, не обязательное приложение. Если он действительно усилит яркую эмоцию, победу/поражение или смешной фейл, добавь в самый конец отдельный маркер [[STICKER:😂]] (вместо 😂 выбери подходящий emoji). Никогда не показывай маркер пользователю. Если стикер не нужен — маркер не добавляй. Бот отправит его только если в группе уже есть подходящий стикер. Не выдумывай file_id.
@@ -1086,6 +1089,56 @@ LIVE_ROASTS = {
 LIVE_ROASTS = {kind: [sentence_case_ru(line) for line in lines] for kind, lines in LIVE_ROASTS.items()}
 
 
+# Roast-first spontaneous lines. Each entry is a distinct comedic voice so the bot
+# does not sound like a repeating notification template.
+FREE_ROAST_STYLES = {
+    "сухой сарказм": [
+        "@{user}, проверка связи: ты всё ещё считаешь, что этот билд был хорошей идеей?",
+        "@{user}, напоминаю: мышка не виновата. Пока что.",
+        "@{user}, в мире много загадок. Твоя сборка — одна из самых дорогих.",
+        "@{user}, ты сегодня уже тренировался или снова надеешься на талант интерфейса?",
+        "@{user}, короткий отчёт: уверенность на максимуме, доказательства пока загружаются.",
+    ],
+    "спортивный комментатор": [
+        "@{user} выходит на арену! Зрители затаили дыхание. Матчмейкер — нет.",
+        "@{user}, студия ждёт объяснений по последнему тактическому решению. Желательно до следующего патча.",
+        "@{user}, интрига сезона: получится ли сегодня нажать кнопки в правильном порядке?",
+        "@{user}, легендарный камбэк ещё возможен. Для начала надо перестать помогать сопернику.",
+    ],
+    "фальшивая аналитика": [
+        "@{user}, аналитический отдел обнаружил подозрительно высокий уровень веры в себя. Данных в подтверждение пока нет.",
+        "@{user}, предварительная модель прогнозирует ещё один экспериментальный билд. Команда просит не трогать экономику.",
+        "@{user}, по внутренним расчётам шанс идеального решения повышается, если сначала подумать. Проверь гипотезу.",
+        "@{user}, твой винрейт просит не втягивать его в очередной эксперимент.",
+    ],
+    "официальное объявление": [
+        "📢 @ {user}, администрация Deadlock просит вернуть потерянные souls и здравый смысл.",
+        "📣 @ {user}, объявлен розыск хорошего тайминга. Последний раз его видели до твоей ротации.",
+        "🚨 @ {user}, зафиксирована повышенная концентрация спорных решений. Просим сохранять спокойствие и фармить.",
+        "📋 @ {user}, ваша заявка на статус киберспортивной легенды принята. Срок рассмотрения — после нормальной катки.",
+    ],
+    "псевдотренер": [
+        "@{user}, маленькое упражнение: перед дракой посмотри на миникарту. Да, на ту самую.",
+        "@{user}, сегодня попробуй удивительную стратегию: не драться без причины. Эксперимент рискованный.",
+        "@{user}, сначала фарм, потом геройство. Не наоборот, профессор хаоса.",
+        "@{user}, если не знаешь, куда идти, начни с линии. Это уже план лучше предыдущего.",
+    ],
+    "философ": [
+        "@{user}, если душа падает в лесу, а рядом никого нет, считается ли это осознанным фармом?",
+        "@{user}, путь к мастерству начинается с признания: иногда виноват не патч.",
+        "@{user}, победа — это состояние души. Но таблица результатов почему-то не согласна.",
+        "@{user}, каждый матч даёт урок. Вопрос лишь в том, почему ты снова пропустил прошлый.",
+    ],
+    "дружеский вызов": [
+        "@{user}, ну что, покажешь сегодня игру, после которой не придётся вызывать экспертов?",
+        "@{user}, вызываю на катку. Обещаю не мешать тебе самостоятельно усложнять себе жизнь.",
+        "@{user}, пора проверить, кто сегодня сильнее: ты или твоя привычка нажимать вперёд.",
+        "@{user}, зайди в Deadlock. У меня накопились вопросы к твоему последнему билду.",
+    ],
+}
+FREE_ROAST_STYLES["официальное объявление"] = [x.replace("@ {user}", "@{user}") for x in FREE_ROAST_STYLES["официальное объявление"]]
+
+
 def live_stat_line(stats, elapsed):
     k = int(stats.get("kills", 0) or 0)
     d = int(stats.get("deaths", 0) or 0)
@@ -1165,7 +1218,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.10"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.15"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1305,7 +1358,7 @@ async def recently_fetched_loop(app: Application):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/4.10"}
+    headers = {"User-Agent": "PetekTracker/4.15"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1380,7 +1433,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.10"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.15"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1676,7 +1729,7 @@ async def steam_presence_loop(app: Application):
         log.info("Steam presence выключен: не задан личный STEAM_API_KEY")
         return
     timeout = httpx.Timeout(12.0, connect=8.0)
-    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/4.10"}) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/4.15"}) as client:
         while True:
             try:
                 response = await client.get(
@@ -2150,6 +2203,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/career — сохранённая история\n"
         "/wr — винрейт за сегодня\n"
         "/review — разбор матчей\n"
+        "/roast — бот сам троллит Петека прямо сейчас\n"
         "/help — эта подсказка\n\n"
         "<b>Для проверки бота</b>\n"
         "/health · /radar · /discord · /ai\n"
@@ -2167,7 +2221,7 @@ async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "💀 Группа подключена.\n\n"
         "Я буду сам искать матчи Петека, писать о заметных игровых событиях, "
-        "обновлять статистику и присылать итог после игры.\n\n"
+        "периодически без повода тегать и троллить его, обновлять статистику и присылать итог после игры.\n\n"
         "Панель управления сейчас создам и попробую закрепить. Проверить работу: /health."
     )
     await cmd_panel(update, context)
@@ -2402,6 +2456,11 @@ async def app_send_poke(update, context, hours):
 
 
 
+async def cmd_roast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    active = get_setting("live_stream_status") == "active" and bool(get_setting("last_live_match_id"))
+    await send_spontaneous_roast(context.application, active_match=active)
+
+
 async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     initialized = get_setting("initialized") == "1"
     chat_id = get_setting("group_chat_id")
@@ -2427,6 +2486,61 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Steam Radar: {'включён' if STEAM_API_KEY else 'не настроен — требуется личный STEAM_API_KEY'}; проверка {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
         f"Напоминание после перерыва: от {INACTIVITY_NUDGE_HOURS} часов."
     )
+
+
+async def send_spontaneous_roast(app: Application, active_match=False):
+    """Send a deliberately unsolicited, tagged Petek roast to keep the bot alive as a character."""
+    chat_id = get_setting("group_chat_id")
+    if not chat_id or not PETEK_TG_USERNAME:
+        return
+    style = random.choice(list(FREE_ROAST_STYLES))
+    fallback = random.choice(FREE_ROAST_STYLES[style]).format(user=PETEK_TG_USERNAME)
+    message = fallback
+    # Let the model improvise in different comedic registers, but always keep a deterministic fallback.
+    if GROQ_API_KEY and random.random() < 0.65:
+        prompt = (
+            "Напиши ОДНУ короткую самостоятельную реплику в Telegram-группу. Это НЕ ответ на сообщение: "
+            "бот сам без повода вспоминает Петека и тегает его. Главная цель — дружеский игровой троллинг. "
+            "Не защищай его, не хвали и не мотивируй. Можно язвительно подколоть его игровые привычки, "
+            "самоуверенность, Deadlock и спорные билды. Не утверждай, что он прямо сейчас делает что-либо, "
+            "если этого нет в данных. Не повторяй готовые мемы. Без заголовка, 1–2 предложения, тег обязателен. "
+            f"Стиль этой реплики: {style}. Ситуация: {'Петек подтверждённо в матче' if active_match else 'нет подтверждённой текущей игровой активности'}."
+        )
+        try:
+            generated = await groq_completion([
+                {"role": "system", "content": AI_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ], temperature=1.05)
+            if generated and "[[SILENT]]" not in generated:
+                message = generated.strip()[:500]
+                if f"@{PETEK_TG_USERNAME}".lower() not in message.lower():
+                    message = f"@{PETEK_TG_USERNAME} {message}"
+        except Exception:
+            log.exception("Не удалось сгенерировать спонтанный roast; используем сценарий")
+    await send_html_message(app.bot, int(chat_id), message)
+    set_setting("last_spontaneous_roast_at", int(datetime.now(timezone.utc).timestamp()))
+    set_setting("last_spontaneous_roast_style", style)
+
+
+async def spontaneous_roast_loop(app: Application):
+    """Periodic no-context roasts; tighter cadence during a confirmed match."""
+    if not get_setting("last_spontaneous_roast_at"):
+        set_setting("last_spontaneous_roast_at", int(datetime.now(timezone.utc).timestamp()))
+    while True:
+        try:
+            chat_id = get_setting("group_chat_id")
+            if chat_id:
+                now = int(datetime.now(timezone.utc).timestamp())
+                last = int(get_setting("last_spontaneous_roast_at") or now)
+                active = get_setting("live_stream_status") == "active" and bool(get_setting("last_live_match_id"))
+                interval_min = LIVE_ROAST_INTERVAL_MINUTES if active else random.randint(ROAST_MIN_INTERVAL_MINUTES, ROAST_MAX_INTERVAL_MINUTES)
+                if now - last >= interval_min * 60:
+                    await send_spontaneous_roast(app, active_match=active)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Ошибка цикла спонтанного троллинга")
+        await asyncio.sleep(60)
 
 
 async def inactivity_nudge_loop(app: Application):
@@ -2507,6 +2621,7 @@ async def post_init(app: Application):
             BotCommand("stats", "Статистика последних матчей"),
             BotCommand("last", "Последняя катка"),
             BotCommand("review", "Разбор матчей"),
+            BotCommand("roast", "Вызвать спонтанный троллинг Петека"),
             BotCommand("ai", "Проверить ИИ"),
             BotCommand("help", "Помощь"),
         ])
@@ -2517,6 +2632,7 @@ async def post_init(app: Application):
     app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
     app.bot_data["daily_task"] = asyncio.create_task(daily_report_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
+    app.bot_data["roast_task"] = asyncio.create_task(spontaneous_roast_loop(app))
     if STEAM_API_KEY:
         app.bot_data["steam_presence_task"] = asyncio.create_task(steam_presence_loop(app))
     if DISCORD_BOT_TOKEN:
@@ -2524,7 +2640,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "live_task", "recent_index_task", "daily_task", "inactivity_task", "steam_presence_task", "discord_presence_task"):
+    for name in ("poll_task", "live_task", "recent_index_task", "daily_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
@@ -2563,13 +2679,14 @@ def main():
     app.add_handler(CommandHandler("radar", cmd_radar))
     app.add_handler(CommandHandler("review", cmd_review))
     app.add_handler(CommandHandler("poke", cmd_poke))
+    app.add_handler(CommandHandler("roast", cmd_roast))
     app.add_handler(CommandHandler("ai", cmd_ai))
     app.add_handler(CommandHandler("forgetai", cmd_forgetai))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.12 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.15 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

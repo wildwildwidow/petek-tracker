@@ -1,20 +1,24 @@
-QA REPORT — PETEK TRACKER 4.14
+QA REPORT — PETEK TRACKER 4.15
 
 Локально проверено:
-- Python compile, AST parse.
+- Python compile и AST parse.
 - ZIP integrity.
-- SQLite migration adds coach_memory without dropping existing data.
-- Persistent coaching notes keyed by match_id; bounded to 40 recent matches.
-- AI context receives rolling metrics and up to 5 previous match notes.
-- /coach registered; /review includes duration-normalized last hits and net worth and objective masks where available.
-- Post-match AI commentary retains the teasing persona and saves the analysis.
+- Код цикла спонтанного roast, ручной команды /roast и регистрации фоновой задачи проверен статически.
+- Добавлены разные комедийные стили и безопасные запасные сценарии, если Groq недоступен.
 
-Не проверено без Railway/Telegram/Groq secrets:
-- Real match-history payload completeness and live replay availability.
-- Live model response quality and Telegram formatting.
-- Whether the API supplies all advanced fields for each match. Missing fields are not treated as zero-valued skill failures.
+Не проверено без Railway/Telegram/Groq/Deadlock API:
+- Реальные ответы Telegram и фактическая частота доставки в группе.
+- Доступность активной катки Петека в публичном индексе и открытие live-потока.
+- Качество генерации Groq в реальном чате.
+- Runtime-миграции SQLite и работа с существующим Railway Volume.
 
-Limitations:
-- No model-weight fine-tuning. Persistent memory is SQLite-based context, not autonomous training.
-- Pro-level tactical judgement requires detailed replay/event data; final scoreboard alone cannot prove positioning, missed rotations, ability usage, or decision quality.
-- No official rank/pro skill label is generated without verified rank/benchmark data.
+Ограничения live-мониторинга:
+- Discord подтверждает запуск игры, но не гарантирует match_id или live demo.
+- Публичный список активных матчей не гарантирует, что каждая катка конкретного игрока доступна наблюдению.
+- Для событий матча нужны обнаруженный match_id и доступный upstream demo/event stream.
+- Публичная spectate-цепочка может иметь задержку; обещать секунду-в-секунду нельзя.
+- Steam-игра у Петека скрыта, поэтому Steam presence не может быть источником подтверждения Deadlock.
+
+Ограничения ИИ:
+- Нет fine-tuning весов модели. История и coaching notes сохраняются в SQLite и подаются в контекст.
+- Аналитика не должна выдумывать предметы, позиционирование, тайминги или причины смертей, если поток их не предоставил.
