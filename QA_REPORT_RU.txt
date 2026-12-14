@@ -1,11 +1,20 @@
-QA REPORT — PETEK TRACKER 4.13
+QA REPORT — PETEK TRACKER 4.14
 
-Проверено локально:
-- Python compile и AST parse.
-- Упаковка ZIP и testzip.
-- Вызовы Groq используют max_completion_tokens; GPT-OSS 120B получает reasoning_effort=medium.
-- Прямые обращения/вопросы не подавляются обычным cooldown и не должны молча завершаться из-за [[SILENT]].
-- Если группа ещё не привязана, прямое упоминание/ответ боту всё равно допускается для диагностики; обычный групповой поток требует /setgroup.
-- Панель хранит message_id отдельно для каждого чата и редактирует ранее созданное сообщение; закрепление выполняется best-effort и требует права в Telegram.
+Локально проверено:
+- Python compile, AST parse.
+- ZIP integrity.
+- SQLite migration adds coach_memory without dropping existing data.
+- Persistent coaching notes keyed by match_id; bounded to 40 recent matches.
+- AI context receives rolling metrics and up to 5 previous match notes.
+- /coach registered; /review includes duration-normalized last hits and net worth and objective masks where available.
+- Post-match AI commentary retains the teasing persona and saves the analysis.
 
-Не проверено без доступа к пользовательским секретам и Telegram-группе: реальные запросы Groq, получение апдейтов Telegram при включённом Privacy Mode, закрепление в конкретной группе, live-данные Discord/Deadlock.
+Не проверено без Railway/Telegram/Groq secrets:
+- Real match-history payload completeness and live replay availability.
+- Live model response quality and Telegram formatting.
+- Whether the API supplies all advanced fields for each match. Missing fields are not treated as zero-valued skill failures.
+
+Limitations:
+- No model-weight fine-tuning. Persistent memory is SQLite-based context, not autonomous training.
+- Pro-level tactical judgement requires detailed replay/event data; final scoreboard alone cannot prove positioning, missed rotations, ability usage, or decision quality.
+- No official rank/pro skill label is generated without verified rank/benchmark data.

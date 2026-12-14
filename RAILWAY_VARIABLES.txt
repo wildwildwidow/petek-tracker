@@ -1,4 +1,4 @@
-PETEK TRACKER 4.13 — НАСТРОЙКИ RAILWAY
+PETEK TRACKER 4.14 — НАСТРОЙКИ RAILWAY
 
 Существующие переменные не удаляйте. Основная модель: GROQ_MODEL=openai/gpt-oss-120b.
 Обязательно: BOT_TOKEN, GROQ_API_KEY. Для Discord: DISCORD_BOT_TOKEN, DISCORD_USER_ID.
