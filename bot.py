@@ -1008,26 +1008,48 @@ def active_matches_from_payload(payload):
 
 
 async def find_petek_active_match(client):
-    # The documented account_id filter is SteamID3. It avoids the top-200 watch-tab limitation.
-    response = await client.get(ACTIVE_MATCHES_URL, params={"account_ids": [int(ACCOUNT_ID)]}, timeout=20)
-    if response.status_code in (429, 503, 504):
-        retry_after = response.headers.get("Retry-After", "")
-        raise ApiTemporarilyUnavailable(
-            f"Deadlock active matches HTTP {response.status_code}; Retry-After={retry_after or 'не указан'}",
-            int(retry_after) if retry_after.isdigit() else None,
-        )
-    response.raise_for_status()
-    payload = response.json()
-    matches = active_matches_from_payload(payload)
-    # Some API deployments may ignore account_id filtering; verify the player locally too.
+    """Find Petek in the active index; fall back to a local scan if server filtering misses him."""
+    async def request_matches(params, mode):
+        response = await client.get(ACTIVE_MATCHES_URL, params=params, timeout=20)
+        if response.status_code in (429, 503, 504):
+            retry_after = response.headers.get("Retry-After", "")
+            raise ApiTemporarilyUnavailable(
+                f"Deadlock active matches HTTP {response.status_code}; Retry-After={retry_after or 'не указан'}",
+                int(retry_after) if retry_after.isdigit() else None,
+            )
+        response.raise_for_status()
+        matches = active_matches_from_payload(response.json())
+        set_setting("active_match_last_mode", mode)
+        set_setting("active_match_last_count", len(matches))
+        return matches
+
+    # OpenAPI declares account_ids as an integer array. Use the exact SteamID3/account ID.
+    matches = await request_matches({"account_ids": [int(ACCOUNT_ID)]}, "filtered_account_ids")
     for match in matches:
         if not isinstance(match, dict):
             continue
-        players = match.get("players") or []
-        petek = next((p for p in players if player_is_petek(p)), None)
+        petek = next((p for p in (match.get("players") or []) if player_is_petek(p)), None)
         if petek and match.get("match_id"):
             match["_petek_player"] = petek
+            set_setting("active_match_last_match_id", str(match.get("match_id")))
+            set_setting("active_match_last_player_id", str(petek.get("account_id", "unknown")))
             return match
+
+    # Compatibility fallback: some deployments/proxies may mishandle array query serialization.
+    # The unfiltered endpoint is limited to the public top-200 watch-tab list, so this is a
+    # secondary chance, not a guarantee that every private/unlisted match will be visible.
+    matches = await request_matches(None, "fallback_top200_scan")
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+        petek = next((p for p in (match.get("players") or []) if player_is_petek(p)), None)
+        if petek and match.get("match_id"):
+            match["_petek_player"] = petek
+            set_setting("active_match_last_match_id", str(match.get("match_id")))
+            set_setting("active_match_last_player_id", str(petek.get("account_id", "unknown")))
+            return match
+    set_setting("active_match_last_match_id", "")
+    set_setting("active_match_last_player_id", "")
     return None
 
 
@@ -1218,7 +1240,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.15"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.16"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1358,7 +1380,7 @@ async def recently_fetched_loop(app: Application):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/4.15"}
+    headers = {"User-Agent": "PetekTracker/4.16"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1376,6 +1398,7 @@ async def live_match_loop(app: Application):
                     raise
                 if match:
                     match_id = str(match.get("match_id"))
+                    set_setting("active_match_last_seen_at", int(datetime.now(timezone.utc).timestamp()))
                     if get_setting("last_live_match_id") != match_id:
                         set_setting("last_live_match_id", match_id)
                         set_setting("live_stream_status", "pending")
@@ -1414,11 +1437,23 @@ async def live_match_loop(app: Application):
                         await asyncio.sleep(LIVE_POLL_SECONDS)
                         continue
                 else:
-                    # Steam may confirm the game while the public active-match index has no match_id yet.
-                    set_setting("last_live_match_id", "")
-                    set_setting("live_stream_status", "game_running" if activity_confirms_deadlock() else "idle")
-                    set_setting("last_live_stats_json", "")
-                    set_setting("last_live_stats_at", "0")
+                    # Do not erase a just-confirmed match after one empty/partial index response.
+                    # Keep a short reconnect window while Discord/Steam still confirms Deadlock.
+                    now_ts = int(datetime.now(timezone.utc).timestamp())
+                    last_seen = int(get_setting("active_match_last_seen_at") or 0)
+                    previous_match = get_setting("last_live_match_id") or ""
+                    previous_status = get_setting("live_stream_status") or "idle"
+                    still_running = activity_confirms_deadlock()
+                    grace_valid = bool(previous_match and last_seen and now_ts - last_seen <= 180
+                                       and previous_status in {"pending", "retry", "connecting"})
+                    if grace_valid and still_running:
+                        set_setting("live_stream_status", "retry")
+                        log.info("Матч %s временно отсутствует в active index; сохраняю его на 180-секундное окно переподключения", previous_match)
+                    else:
+                        set_setting("last_live_match_id", "")
+                        set_setting("live_stream_status", "game_running" if still_running else "idle")
+                        set_setting("last_live_stats_json", "")
+                        set_setting("last_live_stats_at", "0")
             except asyncio.CancelledError:
                 raise
             except ApiTemporarilyUnavailable as exc:
@@ -1433,7 +1468,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.15"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/4.16"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1729,7 +1764,7 @@ async def steam_presence_loop(app: Application):
         log.info("Steam presence выключен: не задан личный STEAM_API_KEY")
         return
     timeout = httpx.Timeout(12.0, connect=8.0)
-    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/4.15"}) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/4.16"}) as client:
         while True:
             try:
                 response = await client.get(
@@ -1999,7 +2034,7 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif match_id and live_status in {"active", "pending", "retry", "connecting"}:
         deadlock_line = f"матч {match_id}; поток: {live_status}; live-данные: {str(live_age) + ' сек. назад' if live_age is not None else 'ещё не поступили'}"
     elif live_status == "game_running" or activity_confirms_deadlock():
-        deadlock_line = "Steam или Discord показывает Deadlock; match_id пока не найден"
+        deadlock_line = (f"Steam или Discord подтверждает запуск Deadlock; match_id пока не найден. Последний запрос: {get_setting('active_match_last_mode') or 'нет'}, записей: {get_setting('active_match_last_count') or '0'}")
     else:
         deadlock_line = "свежая проверка не подтвердила активный матч"
 
@@ -2477,6 +2512,8 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Проверка активных матчей: каждые {LIVE_POLL_SECONDS} сек.\n"
         f"Последняя проверка активности (МСК): {datetime.fromtimestamp(int(get_setting('active_match_checked_at') or 0), LOCAL_TZ).strftime('%H:%M:%S') if get_setting('active_match_checked_at') else 'нет'}\n"
         f"Ошибка поиска матча: {(get_setting('active_match_error') or 'нет')[:140]}\n"
+        f"Последний режим поиска: {get_setting('active_match_last_mode') or 'ещё не выполнялся'}; найдено записей: {get_setting('active_match_last_count') or '0'}\n"
+        f"Последний найденный ID игрока: {get_setting('active_match_last_player_id') or 'нет'}\n"
         f"История матчей: каждые {POLL_SECONDS // 60} мин.\n"
         f"Live-матч: {get_setting('last_live_match_id') or 'не найден'} ({get_setting('live_stream_status') or 'ожидание'})\n"
         f"Последние live-данные: {(str(max(0, int(datetime.now(timezone.utc).timestamp()) - int(get_setting('last_live_stats_at') or 0))) + ' сек. назад') if get_setting('last_live_stats_at') and int(get_setting('last_live_stats_at') or 0) > 0 else 'ещё не получены'}\n"
@@ -2686,7 +2723,7 @@ def main():
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.15 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.16 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 
