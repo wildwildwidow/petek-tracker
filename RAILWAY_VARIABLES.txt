@@ -1,21 +1,17 @@
-Добавь/оставь эти переменные в Railway → Service → Variables.
-Значения без кавычек.
+Добавь/оставь в Railway → Service → Variables. Значения без кавычек.
 
-BOT_TOKEN=ТВОЙ_УЖЕ_СОЗДАННЫЙ_ТОКЕН
+BOT_TOKEN=ТВОЙ_УЖЕ_СОЗДАННЫЙ_TELEGRAM_TOKEN
+GROQ_API_KEY=НОВЫЙ_СЕКРЕТНЫЙ_GROQ_KEY
+GROQ_MODEL=llama-3.1-8b-instant
 DEADLOCK_ACCOUNT_ID=1139961687
 POLL_SECONDS=420
 LIVE_POLL_SECONDS=25
 LIVE_QUERY_TABLE=player_controller
 TIMEZONE=Europe/Moscow
 DATABASE_PATH=/data/petek_tracker.sqlite3
-
-Необязательно (если у тебя есть API key Deadlock API):
-DEADLOCK_API_KEY=
+AI_HISTORY_LIMIT=12
+AI_MAX_REPLY_TOKENS=320
+AI_REPLY_COOLDOWN=5
 LOG_LEVEL=INFO
 
-Важно:
-- Не меняй и не пересоздавай BOT_TOKEN, если текущий токен работает.
-- Не загружай токен в GitHub и не отправляй его в переписку.
-- Mount Path Railway Volume должен оставаться /data.
-- Историю матчей не опрашивать чаще 6 минут: у неё отдельные ограничения.
-- Активные матчи проверяются отдельно раз в 25 секунд.
+Не добавляй ключи в GitHub. Не меняй BOT_TOKEN, если он работает. Сохрани Railway Volume с Mount Path /data.
