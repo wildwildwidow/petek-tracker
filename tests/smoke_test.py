@@ -55,6 +55,9 @@ class FakeBot:
 assert bot.message_mentions_bot(SimpleNamespace(text="@PetekTrackerBot", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert bot.message_mentions_bot(SimpleNamespace(text="Эй, @petektrackerbot!", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert not bot.message_mentions_bot(SimpleNamespace(text="привет всем", caption=None, entities=[], caption_entities=[]), FakeBot())
+assert bot.is_simplification_request("окей, а можешь понятнее писать") is True
+assert bot.is_simplification_request("объясни человеческим языком") is True
+assert bot.is_simplification_request("какой герой лучше на линии?") is False
 entity_message = SimpleNamespace(text="позови бота", caption=None, entities=[SimpleNamespace(type="text_mention", user=SimpleNamespace(id=999))], caption_entities=[])
 assert bot.message_mentions_bot(entity_message, FakeBot())
 assert bot.steam_id_matches("1139961687")
