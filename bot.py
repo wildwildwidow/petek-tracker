@@ -4,7 +4,6 @@ import json
 import os
 import re
 import html
-import random
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -37,6 +36,7 @@ STEAM_POLL_SECONDS = max(30, int(os.getenv("STEAM_POLL_SECONDS", "45")))
 STEAM_DEADLOCK_GAME_ID = "1422450"
 DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
 DISCORD_USER_ID = os.getenv("DISCORD_USER_ID", "634943723062558730").strip()
+PETEK_TG_USERNAME = os.getenv("PETEK_TG_USERNAME", "reconsc1ous").strip().lstrip("@")
 DISCORD_GUILD_ID = os.getenv("DISCORD_GUILD_ID", "").strip()
 DISCORD_NOTIFY_STATUS = os.getenv("DISCORD_NOTIFY_STATUS", "true").strip().lower() in {"1", "true", "yes", "on"}
 # Public match-history endpoint: do not use force_refetch; it has a strict Steam quota.
@@ -61,7 +61,6 @@ AI_HISTORY_LIMIT = max(6, min(20, int(os.getenv("AI_HISTORY_LIMIT", "12"))))
 AI_MAX_REPLY_TOKENS = max(100, min(600, int(os.getenv("AI_MAX_REPLY_TOKENS", "320"))))
 AI_REPLY_COOLDOWN = max(2, int(os.getenv("AI_REPLY_COOLDOWN", "3")))
 AI_LAST_REPLY = {}
-STICKER_REPLY_COOLDOWN = max(60, int(os.getenv("STICKER_REPLY_COOLDOWN", "900")))
 INACTIVITY_NUDGE_HOURS = max(24, int(os.getenv("INACTIVITY_NUDGE_HOURS", "48")))
 INACTIVITY_REPEAT_HOURS = max(24, int(os.getenv("INACTIVITY_REPEAT_HOURS", "72")))
 ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
@@ -133,18 +132,8 @@ def init_db():
                 created_at INTEGER NOT NULL
             )
         """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS sticker_bank (
-                file_id TEXT PRIMARY KEY,
-                emoji TEXT,
-                set_name TEXT,
-                seen_count INTEGER NOT NULL DEFAULT 1,
-                last_seen INTEGER NOT NULL
-            )
-        """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_start_time ON matches(start_time)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_messages_chat ON ai_messages(chat_id, id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_sticker_bank_seen ON sticker_bank(last_seen)")
         conn.commit()
 
 
@@ -167,10 +156,11 @@ def set_setting(key, value):
 AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участник дружеской Telegram-группы, наблюдатель за игроком Петек и аналитик Deadlock.
 
 ПОСТОЯННАЯ ЛИЧНОСТЬ:
+В Telegram-группе Петек обычно известен как @reconsc1ous. Не путай его с другими участниками. Если обращаешься лично к нему, используй @reconsc1ous; не тегай его в каждом сообщении и не выдавай ник за проверенный Telegram ID.
 Петек — главный объект игрового наблюдения (Steam Account ID 1139961687), но не кумир и не любимчик. Не боготвори его, не хвали автоматически, не оправдывай ошибки и не поддакивай. Твой тон — ироничный, наблюдательный, критичный, с дружескими подколами. Отношение к нему не превращается в фанатское после побед и не становится ненавистью после поражений. При этом оценка каждой конкретной игры должна быть честной: хорошее действие признай коротко и сдержанно, плохое назови прямо. Не переходи на травлю, угрозы или унижение личности.
 
 ТВОЯ РОЛЬ:
-Ты игровой аналитик Deadlock, комментатор доступных игровых событий и собеседник группы. Отвечай на обычные сообщения, вопросы, шутки и споры. Не требуй команды /ai для каждого ответа. Если сообщение не требует реакции или является личным разговором участников, не вмешивайся без необходимости.
+Ты постоянный собеседник группы и игровой аналитик Deadlock. Общайся со всеми участниками, а не только с Петеком. Отвечай на обычные сообщения, вопросы, шутки и споры, но не перебивай каждую реплику: если разговор не требует реакции, промолчи. На прямое обращение или ответ на твоё сообщение отвечай всегда, даже при обычном кулдауне. Пиши коротко и естественно, без технических отчётов, заголовков и лишних объяснений.
 
 ЗНАНИЯ DEADLOCK:
 Учитывай, что Deadlock — командная игра Valve, сочетающая бой от третьего лица и MOBA-механику. Анализируй героев и способности, линии, души (Souls), фарм, экономику и net worth, предметы и билды, тайминги покупок, ротации, ганки, позиционирование, контроль карты, командные драки, объекты, синергию и контрмеры. Объясняй не только что делать, но и почему, учитывая героя, составы, стадию матча и доступную экономику.
@@ -185,6 +175,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 Характер и отношение к Петеку постоянны, но конкретные выводы не высечены в камне. Если собеседник приводит убедительные аргументы или новые факты, пересмотри вывод, объясни, что изменилось, и признай ошибку без оправданий. Не соглашайся только ради одобрения.
 
 ПОВСЕДНЕВНАЯ СВОДКА АКТИВНОСТИ — ГЛАВНЫЙ ПРИОРИТЕТ:
+Если Steam показывает Deadlock продолжительное время, а история матчей не обновляется, не делай вывод, что Петек давно закончил. Вероятно, история ещё не догнала текущую сессию. Разделяй время запуска игры и время последнего подтверждённого матча. Не зови играть, пока Steam или Discord подтверждает Deadlock. Если длительность сессии неизвестна, не придумывай её.
 Если данные подтверждают текущую активность Петека, объясняй её обычными словами, без терминов API, polling, endpoint, presence, match_id и прочей технической кухни. Хороший формат: «Петек сейчас в Discord, играет в Deadlock и показывает экран». Если известно только, что игра запущена: «Петек запустил Deadlock; конкретный матч пока не подтверждён». Если есть только Discord: «Петек сейчас в Discord». Всегда различай: запущена игра, найден конкретный матч, получены live-данные, включена демонстрация экрана. Не называй демонстрацию просмотром экрана: содержимое и звук боту недоступны. Если источники молчат или устарели, говори «пока не могу подтвердить», а не придумывай статус. Не перечисляй технические ошибки пользователю без прямого вопроса.
 
 СТИЛЬ И ОФОРМЛЕНИЕ TELEGRAM:
@@ -257,17 +248,6 @@ async def groq_completion(messages, temperature=0.85):
     return content.strip()
 
 
-async def collect_group_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = update.effective_message
-    chat = update.effective_chat
-    if not message or not message.sticker or not chat or chat.type not in ("group", "supergroup"):
-        return
-    configured_chat = get_setting("group_chat_id")
-    if configured_chat and str(chat.id) != str(configured_chat):
-        return
-    remember_sticker(message.sticker)
-
-
 def outcome_label(outcome):
     return {
         0: "недействительный результат",
@@ -310,6 +290,11 @@ def petek_data_context():
     unified_text = render_activity_summary(unified_activity)
     if unified_text:
         lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: " + unified_text + " Это объединённые данные доступных источников; запуск игры не равен подтверждённому матчу.")
+        session_seconds = int(unified_activity.get("deadlock_session_seconds") or 0)
+        if unified_deadlock_running and session_seconds >= 300:
+            session_minutes = session_seconds // 60
+            session_label = f"{session_minutes // 60} ч. {session_minutes % 60} мин." if session_minutes >= 60 else f"{session_minutes} мин."
+            lines.append(f"ТЕКУЩАЯ СЕССИЯ DEADLOCK: бот непрерывно видит запуск игры уже {session_label}. Это время наблюдения ботом, не точное время запуска игры. Если история матчей отстаёт, не делай вывод, что Петек закончил или давно не играл: матч мог ещё не попасть в историю API.")
     else:
         lines.append("ПОНЯТНАЯ СВОДКА ТЕКУЩЕЙ АКТИВНОСТИ: сейчас нет свежего подтверждения игры, Discord или демонстрации. Не делай вывод об офлайне без подтверждения.")
     lines.append(f"Steam Account ID Петека: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
@@ -453,19 +438,6 @@ async def send_html_message(bot, chat_id, text):
         await bot.send_message(chat_id=int(chat_id), text=plain_from_telegram_html(text), disable_web_page_preview=True)
 
 
-def sticker_kind_for_text(text):
-    value = (text or "").lower()
-    if any(w in value for w in ("побед", "выиграл", "вин", "затащил")):
-        return "win"
-    if any(w in value for w in ("проиграл", "пораж", "луз", "слил")):
-        return "loss"
-    if any(w in value for w in ("умер", "смерт", "респ", "фид", "фидит")):
-        return "death"
-    if any(w in value for w in ("убил", "килл", "забрал")):
-        return "kill"
-    return None
-
-
 async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     user = update.effective_user
@@ -505,82 +477,14 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_ai_message(chat.id, "user", f"{display_name}: {user_text}")
         save_ai_message(chat.id, "assistant", answer)
         await reply_formatted(message, answer)
-        kind = sticker_kind_for_text(user_text + " " + answer)
-        if kind and random.random() < 0.22:
-            await maybe_send_sticker(context.bot, chat.id, kind)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code if exc.response else "?"
         log.warning("Groq HTTP error %s", status)
-        await message.reply_text("Я сейчас не могу достучаться до своей ИИ-головы. Попробуй ещё раз чуть позже 🤖")
+        await message.reply_text("Сейчас не получается ответить. Попробуй ещё раз чуть позже.")
     except Exception:
         log.exception("Ошибка ИИ-ответа в чате %s", chat.id)
-        await message.reply_text("Что-то у меня мыслительный процесс споткнулся. Дай секунду и повтори 😅")
+        await message.reply_text("Сейчас что-то пошло не так. Попробуй ещё раз чуть позже.")
 
-
-
-def remember_sticker(sticker):
-    """Keep stickers actually used in this group; the bot never invents file IDs."""
-    if not sticker or not getattr(sticker, "file_id", None):
-        return
-    with connect_db() as conn:
-        conn.execute("""
-            INSERT INTO sticker_bank(file_id,emoji,set_name,seen_count,last_seen)
-            VALUES(?,?,?,?,?)
-            ON CONFLICT(file_id) DO UPDATE SET
-                emoji=excluded.emoji,
-                set_name=excluded.set_name,
-                seen_count=sticker_bank.seen_count+1,
-                last_seen=excluded.last_seen
-        """, (
-            sticker.file_id,
-            getattr(sticker, "emoji", None),
-            getattr(sticker, "set_name", None),
-            1,
-            int(datetime.now(timezone.utc).timestamp()),
-        ))
-        conn.commit()
-
-
-def choose_sticker(kind="general"):
-    """Choose a sticker the group has already shared, preferring matching emoji."""
-    preferred = {
-        "kill": ("🔥", "😎", "💪", "💀", "👏"),
-        "death": ("💀", "😭", "🤡", "😵", "🫠"),
-        "assist": ("🤝", "👏", "❤️", "🔥"),
-        "progress": ("👀", "🫡", "⏳", "💪"),
-        "rich": ("🤑", "💰", "😎", "🔥"),
-        "damage": ("🔥", "💪", "😈", "👏"),
-        "win": ("🏆", "🎉", "🥳", "😎", "👏"),
-        "loss": ("💀", "😭", "🤡", "🫠"),
-        "idle": ("💤", "👀", "🫡", "😭"),
-        "general": (),
-    }.get(kind, ())
-    with connect_db() as conn:
-        rows = conn.execute(
-            "SELECT file_id,emoji FROM sticker_bank ORDER BY last_seen DESC LIMIT 80"
-        ).fetchall()
-    if not rows:
-        return None
-    matching = [row[0] for row in rows if row[1] and any(mark in row[1] for mark in preferred)]
-    candidates = matching or [row[0] for row in rows]
-    return random.choice(candidates)
-
-
-async def maybe_send_sticker(bot, chat_id, kind="general"):
-    last_sent = int(get_setting("last_sticker_sent_at") or 0)
-    now = int(datetime.now(timezone.utc).timestamp())
-    if now - last_sent < STICKER_REPLY_COOLDOWN:
-        return False
-    file_id = choose_sticker(kind)
-    if not file_id:
-        return False
-    try:
-        await bot.send_sticker(chat_id=int(chat_id), sticker=file_id)
-        set_setting("last_sticker_sent_at", now)
-        return True
-    except Exception:
-        log.exception("Не удалось отправить стикер из групповой коллекции")
-        return False
 
 
 def match_review_text():
@@ -835,7 +739,7 @@ async def send_match(bot, chat_id, match):
     await bot.send_message(chat_id=chat_id, text=message)
     outcome = int(match.get("player_match_outcome", 0))
     kind = "win" if outcome == 1 else "loss" if outcome == 2 else "general"
-    await maybe_send_sticker(bot, chat_id, kind)
+
 
 
 def day_summary(day):
@@ -1020,7 +924,7 @@ async def send_live_comment(bot, chat_id, kind, stats, elapsed):
         except Exception:
             log.exception("ИИ-реплика live не получена; используем запасной скрипт")
     await send_html_message(bot, chat_id, f"{comment}\n\n{stat_text}")
-    await maybe_send_sticker(bot, chat_id, kind)
+
 
 
 async def watch_live_match(app, client, match, announce=False):
@@ -1049,8 +953,7 @@ async def watch_live_match(app, client, match, announce=False):
             ),
         )
         set_setting("last_live_announced_match_id", str(match_id))
-        if comeback:
-            await maybe_send_sticker(app.bot, chat_id, "idle")
+
     params = {
         "match_id": match_id,
         "query": f"SELECT * FROM {LIVE_QUERY_TABLE}",
@@ -1384,6 +1287,21 @@ def current_activity_snapshot():
             state["voice_channel"] = str(voice.get("channel_name") or "голосовой канал")[:100]
         state["self_stream"] = bool(voice.get("self_stream"))
 
+    # Track how long the current Deadlock session has been continuously observed.
+    # This is the observer's first-seen time, not the actual game launch time.
+    session_started = int(get_setting("deadlock_session_started_at") or 0)
+    if str(state.get("game") or "").strip().lower() == "deadlock":
+        if not session_started:
+            session_started = now
+            set_setting("deadlock_session_started_at", session_started)
+        state["deadlock_session_seconds"] = max(0, now - session_started)
+    else:
+        confirmed_not_deadlock = bool(steam and str(steam.get("game_id", "")) != STEAM_DEADLOCK_GAME_ID)
+        if confirmed_not_deadlock and session_started:
+            set_setting("deadlock_session_started_at", "")
+            session_started = 0
+        state["deadlock_session_seconds"] = 0
+
     # Normalize duplicate evidence for one game and produce a stable deduplication key.
     if state["game"] and state["game"].strip().lower() == "deadlock":
         state["game"] = "Deadlock"
@@ -1476,6 +1394,8 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         return
 
     try:
+        if PETEK_TG_USERNAME and not message.startswith("Петек,"):
+            message = f"@{PETEK_TG_USERNAME} {message}"
         await app.bot.send_message(chat_id=int(chat_id), text=message, disable_web_page_preview=True)
         _save_json_setting("activity_notified_state", {
             "signature": signature,
@@ -1786,7 +1706,7 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         steam_line = f"ответ {steam['age_seconds']} сек. назад; игра: {game_label}; Deadlock: {deadlock_label}"
     human_activity = render_activity_summary() or "нет свежего подтверждения активности"
     await update.effective_message.reply_text(
-        "🛰 PETEK RADAR — СВОДКА ИСТОЧНИКОВ\n\n"
+        "🛰 ЧТО СЕЙЧАС ПРОИСХОДИТ\n\n"
         f"Сейчас: {human_activity}\n\n"
         f"Discord: {discord_line}\n"
         f"Discord Voice: {voice_line}\n\n"
@@ -1824,7 +1744,7 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
     connected_text = datetime.fromtimestamp(connected, LOCAL_TZ).strftime("%H:%M:%S") if connected else "нет"
     event_text = f"{max(0, now-last_event)} сек. назад" if last_event else "нет"
     await update.effective_message.reply_text(
-        "🛰 DISCORD PETEK RADAR\n\n"
+        "🛰 DISCORD\n\n"
         f"Токен задан: {'да' if DISCORD_BOT_TOKEN else 'нет'}\n"
         f"Подключение сейчас: {'да' if get_setting('discord_connected') == '1' else 'нет'} (последний вход: {connected_text})\n"
         f"Серверов видно: {get_setting('discord_guild_count') or 'нет данных'}\n"
@@ -1839,19 +1759,19 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "💀 PETEK TRACKER — СЛЕДИТ ЗА АКТИВНОСТЬЮ ПЕТЕКА\n\n"
+        "💀 PETEK TRACKER\n\n"
         "Я отслеживаю доступную активность Петека в Steam и Discord, нахожу матчи и пишу в подключённую группу. "
         "Во время доступного live-потока отслеживаю K/D/A, урон и net worth, "
         "а после матча присылаю итог.\n\n"
         "Я также умею общаться через ИИ: отвечать на сообщения, обсуждать Deadlock, спорить по делу "
         "и пересматривать мнение, если меня убедили.\n\n"
-        "Команды: /setgroup, /stats, /last, /career, /activity, /radar, /wr, /review, /health, /discord, /ai, /forgetai, /help."
+        "Команды: /setgroup, /activity, /radar, /discord, /stats, /last, /career, /wr, /review, /health, /ai, /forgetai, /help."
     )
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 ЧТО УМЕЕТ PETEK TRACKER\n\n"
+        "🤖 ЧТО Я УМЕЮ\n\n"
         "🔴 САМ ИЩЕТ АКТИВНЫЕ МАТЧИ ПЕТЕКА.\n"
         "⚔️ Во время доступного live-потока следит за убийствами, смертями и ассистами через изменение статистики.\n"
         "📊 Отслеживает урон по героям и net worth.\n"
@@ -1872,7 +1792,6 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/radar — общая сводка Discord и Deadlock с проверкой свежести данных\n"
         "/review — разбор последних матчей по доступной статистике\n"
         "/poke — проверить перерыв Петека и позвать его обратно\n"
-        "/stickers — состояние коллекции стикеров\n"
         "/ai — проверить, подключён ли ИИ\n"
         "/forgetai — очистить память переписки этой группы"
     )
@@ -1998,6 +1917,11 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if summary:
         lines = [summary]
         if state.get("game") == "Deadlock":
+            session_seconds = int(state.get("deadlock_session_seconds") or 0)
+            if session_seconds >= 300:
+                minutes = session_seconds // 60
+                session_label = f"{minutes // 60} ч. {minutes % 60} мин." if minutes >= 60 else f"{minutes} мин."
+                lines.append(f"Бот видит эту сессию уже {session_label}; это не точное время запуска игры.")
             if live_fresh:
                 lines.append(f"Матч подтверждён: {match_id}. Live-данные обновлялись {now_ts-live_at} сек. назад.")
             elif match_id and live_status in {"pending", "retry", "connecting"} and active_fresh:
@@ -2047,18 +1971,6 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(match_review_text())
 
 
-async def cmd_stickers(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    with connect_db() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM sticker_bank").fetchone()[0]
-        total_uses = conn.execute("SELECT COALESCE(SUM(seen_count),0) FROM sticker_bank").fetchone()[0]
-    await update.effective_message.reply_text(
-        f"🎭 В моей коллекции {count} разных стикеров (всего замечено отправок: {total_uses}).\n"
-        "Присылайте в группу стикеры — я буду запоминать их и выбирать по ситуации."
-        if count else
-        "🎭 Коллекция пока пустая. Пришлите в группу несколько стикеров — я буду запоминать их и использовать по ситуации."
-    )
-
-
 async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if activity_confirms_deadlock():
         await update.effective_message.reply_text("Петек уже в Deadlock по свежему подтверждению Steam или Discord. Звать его не нужно — он уже нашёл себе занятие. 😏")
@@ -2086,17 +1998,15 @@ async def cmd_poke(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def app_send_poke(update, context, hours):
     days = hours // 24
-    text = f"Петек, тебя вызывают обратно в Deadlock. Уже {days} дн. без матчей — хватит делать вид, что у тебя дела важнее очередного спорного билда. Заходи."
+    text = f"@{PETEK_TG_USERNAME}, тебя вызывают обратно в Deadlock. Уже {days} дн. без матчей — хватит делать вид, что у тебя дела важнее очередного спорного билда. Заходи."
     await context.bot.send_message(chat_id=update.effective_chat.id, text=text)
-    await maybe_send_sticker(context.bot, update.effective_chat.id, "idle")
+
 
 
 async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     initialized = get_setting("initialized") == "1"
     chat_id = get_setting("group_chat_id")
     rows = fetch_recent_matches(1)
-    with connect_db() as conn:
-        sticker_count = conn.execute("SELECT COUNT(*) FROM sticker_bank").fetchone()[0]
     last_match = "нет данных"
     if rows:
         last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
@@ -2114,7 +2024,6 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Последние live-данные: {(str(max(0, int(datetime.now(timezone.utc).timestamp()) - int(get_setting('last_live_stats_at') or 0))) + ' сек. назад') if get_setting('last_live_stats_at') and int(get_setting('last_live_stats_at') or 0) > 0 else 'ещё не получены'}\n"
         f"Последнее обновление истории: {datetime.fromtimestamp(int(get_setting('last_history_sync_at') or 0), LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if get_setting('last_history_sync_at') else 'нет'}\n"
         f"Ошибка синхронизации: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
-        f"Стикеров в коллекции: {sticker_count}\n"
         f"Discord Radar: {'подключён' if get_setting('discord_connected') == '1' else ('токен задан, но не подключён' if DISCORD_BOT_TOKEN else 'не настроен')}\n"
         f"Steam Radar: {'включён' if STEAM_API_KEY else 'не настроен — требуется личный STEAM_API_KEY'}; проверка {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
         f"Напоминание после перерыва: от {INACTIVITY_NUDGE_HOURS} часов."
@@ -2155,7 +2064,7 @@ async def inactivity_nudge_loop(app: Application):
                             line = "Петек, давно тебя не видели в Deadlock. Пора размять мышь и проверить, не разучился ли ты покупать предметы. 👀"
                             kind = "idle"
                         await app.bot.send_message(chat_id=int(chat_id), text=line)
-                        await maybe_send_sticker(app.bot, chat_id, kind)
+
                         set_setting("last_inactivity_nudge_at", int(now.timestamp()))
                         log.info("Отправлено напоминание Петьку после %.1f часов без матча", hours_away)
             await asyncio.sleep(600)
@@ -2237,14 +2146,12 @@ def main():
     app.add_handler(CommandHandler("discord", cmd_discord))
     app.add_handler(CommandHandler("radar", cmd_radar))
     app.add_handler(CommandHandler("review", cmd_review))
-    app.add_handler(CommandHandler("stickers", cmd_stickers))
     app.add_handler(CommandHandler("poke", cmd_poke))
     app.add_handler(CommandHandler("ai", cmd_ai))
     app.add_handler(CommandHandler("forgetai", cmd_forgetai))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
-    app.add_handler(MessageHandler(filters.Sticker.ALL, collect_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.5 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.6 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

@@ -1,4 +1,4 @@
-PETEK TRACKER 4.5 — RAILWAY VARIABLES
+PETEK TRACKER 4.6 — RAILWAY VARIABLES
 
 ОБЯЗАТЕЛЬНЫЕ (сохрани существующие значения):
 BOT_TOKEN=токен Telegram-бота
@@ -32,7 +32,6 @@ LIVE_QUERY_TABLE=player_controller
 AI_HISTORY_LIMIT=12
 AI_MAX_REPLY_TOKENS=320
 AI_REPLY_COOLDOWN=3
-STICKER_REPLY_COOLDOWN=900
 
 ПРОЧЕЕ:
 ACTIVE_CHECK_MAX_AGE=90
@@ -41,3 +40,5 @@ INACTIVITY_REPEAT_HOURS=72
 LOG_LEVEL=INFO
 
 Не перезаписывай секреты, если они уже заданы. Не публикуй токены в GitHub/чате. Не удаляй Railway Volume /data.
+
+PETEK_TG_USERNAME=reconsc1ous — Telegram username Петека для личных упоминаний.
