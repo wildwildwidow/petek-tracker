@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from dotenv import load_dotenv
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.error import BadRequest
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -174,7 +174,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, постоянный участн�
 Петек — главный объект игрового наблюдения (Steam Account ID 1139961687), но не кумир и не любимчик. Не боготвори его, не хвали автоматически, не оправдывай ошибки и не поддакивай. Твой тон — ироничный, наблюдательный, критичный, с дружескими подколами. Отношение к нему не превращается в фанатское после побед и не становится ненавистью после поражений. При этом оценка каждой конкретной игры должна быть честной: хорошее действие признай коротко и сдержанно, плохое назови прямо. Не переходи на травлю, угрозы или унижение личности.
 
 ТВОЯ РОЛЬ:
-Ты постоянный собеседник группы и игровой аналитик Deadlock. Общайся со всеми участниками, а не только с Петеком. Отвечай на обычные сообщения, вопросы, шутки и споры, но не перебивай каждую реплику: если разговор не требует реакции, верни ровно [[SILENT]] без другого текста. На прямое обращение или ответ на твоё сообщение отвечай всегда, даже при обычном кулдауне. Пиши коротко и естественно, без технических отчётов, заголовков и лишних объяснений.
+Ты постоянный собеседник группы и игровой аналитик Deadlock. Общайся со всеми участниками, а не только с Петеком. Ты именно живой ИИ-собеседник, а не меню команд. Отвечай на вопросы, просьбы, споры, обращённые к тебе реплики и сообщения, где явно ждут твою реакцию. На прямое обращение или ответ на твоё сообщение отвечай всегда. Не используй [[SILENT]] для вопросов, просьб, упоминания бота или реплик с вопросительным знаком. Молчи только на короткие служебные реплики без содержания (например «ок», «спс») и только если твой ответ ничего не добавит. Пиши коротко и естественно, без технических отчётов, заголовков и лишних объяснений.
 
 ЗНАНИЯ DEADLOCK:
 Учитывай, что Deadlock — командная игра Valve, сочетающая бой от третьего лица и MOBA-механику. Анализируй героев и способности, линии, души (Souls), фарм, экономику и net worth, предметы и билды, тайминги покупок, ротации, ганки, позиционирование, контроль карты, командные драки, объекты, синергию и контрмеры. Объясняй не только что делать, но и почему, учитывая героя, составы, стадию матча и доступную экономику.
@@ -292,7 +292,9 @@ async def groq_completion(messages, temperature=0.85):
         "model": GROQ_MODEL,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": AI_MAX_REPLY_TOKENS,
+        "max_completion_tokens": AI_MAX_REPLY_TOKENS,
+        "reasoning_effort": "medium" if GROQ_MODEL == "openai/gpt-oss-120b" else "default",
+        "reasoning_format": "hidden",
     }
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
@@ -330,7 +332,8 @@ async def groq_vision_completion(image_bytes: bytes, mime_type: str, user_prompt
             ]},
         ],
         "temperature": 0.6,
-        "max_tokens": 900,
+        "max_completion_tokens": 900,
+        "reasoning_effort": "medium",
     }
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=15.0)) as client:
@@ -608,45 +611,64 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message or not message.text or not user or user.is_bot or not chat:
         return
     if not GROQ_API_KEY:
+        if message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == context.bot.id:
+            await message.reply_text("ИИ сейчас не подключён: проверь GROQ_API_KEY в Railway → Variables.")
         return
-    if chat.type in ("group", "supergroup"):
-        configured_chat = get_setting("group_chat_id")
-        if not configured_chat or str(chat.id) != str(configured_chat):
-            return
-        now = asyncio.get_running_loop().time()
-        previous = AI_LAST_REPLY.get(chat.id, 0.0)
-        bot_user = context.bot.id
-        is_reply_to_bot = bool(message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == bot_user)
-        bot_username = (context.bot.username or "").lower()
-        is_mentioned = bool(bot_username and f"@{bot_username}" in message.text.lower())
-        is_directed = is_reply_to_bot or is_mentioned or message.text.lower().startswith(("бот", "петек трекер"))
-        if now - previous < AI_REPLY_COOLDOWN and not is_directed:
-            return
-        AI_LAST_REPLY[chat.id] = now
-    display_name = user.full_name or user.username or "Участник"
+
     user_text = message.text.strip()
     if not user_text:
         return
+    is_reply_to_bot = bool(message.reply_to_message and message.reply_to_message.from_user and message.reply_to_message.from_user.id == context.bot.id)
+    bot_username = (context.bot.username or "").lower()
+    is_mentioned = bool(bot_username and f"@{bot_username}" in user_text.lower())
+    is_directed = is_reply_to_bot or is_mentioned or user_text.lower().startswith(("бот", "петек трекер"))
+    looks_like_question = "?" in user_text or bool(re.search(r"\b(почему|зачем|как|что|когда|где|кто|можешь|помоги|объясни|оцени|разбери|посоветуй)\b", user_text, re.I))
+
+    if chat.type in ("group", "supergroup"):
+        configured_chat = get_setting("group_chat_id")
+        # If group hasn't been bound yet, still allow explicit mentions/replies so the AI is testable.
+        if configured_chat and str(chat.id) != str(configured_chat) and not is_directed:
+            return
+        if not configured_chat and not is_directed:
+            return
+        now = asyncio.get_running_loop().time()
+        previous = AI_LAST_REPLY.get(chat.id, 0.0)
+        if now - previous < AI_REPLY_COOLDOWN and not (is_directed or looks_like_question):
+            return
+
+    display_name = user.full_name or user.username or "Участник"
     history = get_ai_history(chat.id)
-    messages = [{"role": "system", "content": AI_SYSTEM_PROMPT}, {"role": "system", "content": petek_data_context()}]
+    messages = [
+        {"role": "system", "content": AI_SYSTEM_PROMPT},
+        {"role": "system", "content": petek_data_context()},
+    ]
     messages.extend(history)
     messages.append({"role": "user", "content": f"Сообщение от {display_name}: {user_text}"})
-    # Keep group context even when the model correctly chooses not to interrupt.
     save_ai_message(chat.id, "user", f"{display_name}: {user_text}")
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
         answer = await groq_completion(messages)
+        if not answer or answer.strip() == "[[SILENT]]" or answer.strip().startswith("[[SILENT]]"):
+            if is_directed or looks_like_question:
+                forced = messages + [{"role": "system", "content": "Это прямой вопрос или обращение. Не молчи. Дай короткий, конкретный и полезный ответ по имеющимся данным. Если чего-то не знаешь, честно обозначь это."}]
+                answer = await groq_completion(forced, temperature=0.45)
+            else:
+                return
         if not answer:
+            if is_directed or looks_like_question:
+                await message.reply_text("Я на связи, но не смог сформировать ответ. Попробуй переформулировать вопрос.")
             return
-        # Ping Petek only when the user's message is explicitly about him.
+        answer = answer.strip()
+        if answer == "[[SILENT]]" or answer.startswith("[[SILENT]]"):
+            if is_directed or looks_like_question:
+                answer = "Я здесь. Уточни, что именно разобрать — помогу по фактам, без выдумок."
+            else:
+                return
         asks_about_petek = bool(re.search(r"пет[еёь]?к(?:а|у|е|ом)?|@reconsc1ous", user_text, flags=re.IGNORECASE))
         if asks_about_petek and PETEK_TG_USERNAME:
             mention = f"@{PETEK_TG_USERNAME}"
             if mention.lower() not in answer.lower():
                 answer = f"{mention} {answer}"
-        answer = answer.strip()
-        if answer == "[[SILENT]]" or answer.startswith("[[SILENT]]"):
-            return
         sticker_match = re.search(r"\[\[STICKER:([^\]]{1,12})\]\]", answer)
         sticker_emoji = sticker_match.group(1).strip() if sticker_match else None
         if sticker_match:
@@ -655,15 +677,18 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         save_ai_message(chat.id, "assistant", answer)
         await reply_formatted(message, answer, context.bot)
+        if chat.type in ("group", "supergroup"):
+            AI_LAST_REPLY[chat.id] = asyncio.get_running_loop().time()
         if sticker_emoji:
             await send_context_sticker(context.bot, chat.id, sticker_emoji)
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code if exc.response else "?"
-        log.warning("Groq HTTP error %s", status)
-        await message.reply_text("Сейчас не получается ответить. Попробуй ещё раз чуть позже.")
+        body = (exc.response.text if exc.response else "")[:300]
+        log.warning("Groq HTTP error %s: %s", status, body)
+        await message.reply_text(f"ИИ временно не ответил (Groq HTTP {status}). Попробуй ещё раз чуть позже.")
     except Exception:
         log.exception("Ошибка ИИ-ответа в чате %s", chat.id)
-        await message.reply_text("Сейчас что-то пошло не так. Попробуй ещё раз чуть позже.")
+        await message.reply_text("ИИ столкнулся с ошибкой. Напиши /ai для проверки соединения.")
 
 
 
@@ -2033,10 +2058,41 @@ def panel_home_text():
 
 
 async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.effective_message.reply_text(
-        panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
-        disable_web_page_preview=True,
-    )
+    chat = update.effective_chat
+    if not chat:
+        return
+    text = panel_home_text()
+    markup = panel_keyboard()
+    key = f"panel_message_id_{chat.id}"
+    old_id = get_setting(key)
+    panel_message = None
+    if old_id:
+        try:
+            panel_message = await context.bot.edit_message_text(
+                chat_id=chat.id, message_id=int(old_id), text=text,
+                parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True,
+            )
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                panel_message = True
+            else:
+                log.info("Старая панель недоступна в чате %s; создаю новую", chat.id)
+        except (ValueError, TypeError):
+            log.warning("Некорректный сохранённый ID панели для чата %s", chat.id)
+    if panel_message is None:
+        panel_message = await context.bot.send_message(
+            chat_id=chat.id, text=text, parse_mode="HTML", reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+        set_setting(key, panel_message.message_id)
+    # Best-effort pin: requires the bot to have pin-message rights in a group.
+    if chat.type in ("group", "supergroup"):
+        try:
+            msg_id = int(old_id) if old_id and panel_message is True else panel_message.message_id
+            await context.bot.pin_chat_message(chat_id=chat.id, message_id=msg_id, disable_notification=True)
+            set_setting(f"panel_pinned_{chat.id}", "1")
+        except Exception as exc:
+            log.info("Панель не удалось закрепить в чате %s (нужны права администратора): %s", chat.id, str(exc)[:180])
 
 
 async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2049,8 +2105,9 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 panel_home_text(), parse_mode="HTML", reply_markup=panel_keyboard(),
                 disable_web_page_preview=True,
             )
-        except BadRequest:
-            pass
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                log.debug("Не удалось обновить панель: %s", exc)
         return
     if action == "chat":
         await query.message.reply_text(
@@ -2111,8 +2168,9 @@ async def cmd_setgroup(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "💀 Группа подключена.\n\n"
         "Я буду сам искать матчи Петека, писать о заметных игровых событиях, "
         "обновлять статистику и присылать итог после игры.\n\n"
-        "Проверить возможности: /help. Проверить работу: /health."
+        "Панель управления сейчас создам и попробую закрепить. Проверить работу: /health."
     )
+    await cmd_panel(update, context)
 
 
 async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2127,7 +2185,7 @@ async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
             {"role": "user", "content": "Проверка соединения."},
         ], temperature=0.1)
         if answer:
-            await message.reply_text(f"✅ ИИ действительно отвечает. Модель: {GROQ_MODEL}. Можешь писать обычным сообщением.")
+            await message.reply_text(f"✅ ИИ действительно отвечает. Модель: {GROQ_MODEL}. В личке отвечаю на сообщения; в группе проверь /setgroup и отключённый Privacy Mode у BotFather.")
         else:
             await message.reply_text("⚠️ Groq доступен, но вернул пустой ответ. Проверь модель и лимиты.")
     except httpx.HTTPStatusError as exc:
@@ -2441,6 +2499,19 @@ async def daily_report_loop(app: Application):
 
 async def post_init(app: Application):
     init_db()
+    try:
+        await app.bot.set_my_commands([
+            BotCommand("panel", "Открыть панель управления"),
+            BotCommand("activity", "Что сейчас с Петеком"),
+            BotCommand("radar", "Проверить источники"),
+            BotCommand("stats", "Статистика последних матчей"),
+            BotCommand("last", "Последняя катка"),
+            BotCommand("review", "Разбор матчей"),
+            BotCommand("ai", "Проверить ИИ"),
+            BotCommand("help", "Помощь"),
+        ])
+    except Exception:
+        log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
@@ -2478,6 +2549,7 @@ def main():
     )
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("panel", cmd_panel))
+    app.add_handler(CommandHandler("pinpanel", cmd_panel))
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
