@@ -66,6 +66,9 @@ INACTIVITY_NUDGE_HOURS = max(24, int(os.getenv("INACTIVITY_NUDGE_HOURS", "48")))
 INACTIVITY_REPEAT_HOURS = max(24, int(os.getenv("INACTIVITY_REPEAT_HOURS", "72")))
 ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
 ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
+RECENTLY_FETCHED_URL = "https://api.deadlock-api.com/v1/matches/recently-fetched"
+RECENT_MATCH_EVENT = asyncio.Event()
+RECENT_FETCH_POLL_SECONDS = max(20, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "30")))
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 
 try:
@@ -906,7 +909,7 @@ def active_matches_from_payload(payload):
 
 async def find_petek_active_match(client):
     # The documented account_id filter is SteamID3. It avoids the top-200 watch-tab limitation.
-    response = await client.get(ACTIVE_MATCHES_URL, params={"account_id": int(ACCOUNT_ID)}, timeout=20)
+    response = await client.get(ACTIVE_MATCHES_URL, params={"account_ids": [int(ACCOUNT_ID)]}, timeout=20)
     if response.status_code in (429, 503, 504):
         retry_after = response.headers.get("Retry-After", "")
         raise ApiTemporarilyUnavailable(
@@ -1150,6 +1153,59 @@ async def watch_live_match(app, client, match, announce=False):
                     event_name = "message"
 
 
+async def recently_fetched_loop(app: Application):
+    """Use the public 10-minute ingestion index as a wake-up signal for history sync.
+
+    This is NOT a live-match detector: the endpoint lists recently ingested match
+    records, not guaranteed ongoing games. It only prompts an authoritative
+    player-history refresh when Petek's match appears there.
+    """
+    headers = {"User-Agent": "PetekTracker/4.9"}
+    if DEADLOCK_API_KEY:
+        headers["X-API-KEY"] = DEADLOCK_API_KEY
+    async with httpx.AsyncClient(headers=headers, timeout=15) as client:
+        while True:
+            try:
+                response = await client.get(RECENTLY_FETCHED_URL)
+                if response.status_code in (429, 503, 504):
+                    retry = response.headers.get("Retry-After", "")
+                    set_setting("recent_index_error", f"HTTP {response.status_code}")
+                    delay = int(retry) if retry.isdigit() else RECENT_FETCH_POLL_SECONDS
+                    await asyncio.sleep(max(RECENT_FETCH_POLL_SECONDS, min(delay, 600)))
+                    continue
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, list):
+                    raise ValueError("recently-fetched вернул неожиданный формат")
+                petek_matches = []
+                for item in payload:
+                    if not isinstance(item, dict) or not item.get("match_id"):
+                        continue
+                    players = item.get("players") or []
+                    if any(player_is_petek(p) for p in players):
+                        petek_matches.append(item)
+                if petek_matches:
+                    newest = max(petek_matches, key=lambda x: int(x.get("start_time") or 0))
+                    match_id = str(newest.get("match_id"))
+                    set_setting("recent_index_match_id", match_id)
+                    set_setting("recent_index_seen_at", int(datetime.now(timezone.utc).timestamp()))
+                    set_setting("recent_index_error", "")
+                    with connect_db() as conn:
+                        exists = conn.execute("SELECT 1 FROM matches WHERE match_id=?", (int(match_id),)).fetchone()
+                    if not exists:
+                        # Wake the slower authoritative history poll immediately.
+                        RECENT_MATCH_EVENT.set()
+                else:
+                    set_setting("recent_index_error", "")
+                    set_setting("recent_index_seen_at", int(datetime.now(timezone.utc).timestamp()))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                set_setting("recent_index_error", str(exc)[:220])
+                log.warning("Recently-fetched index: %s", exc)
+            await asyncio.sleep(RECENT_FETCH_POLL_SECONDS)
+
+
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
     headers = {"User-Agent": "PetekTracker/4.8"}
@@ -1287,7 +1343,12 @@ async def poll_loop(app: Application):
             except Exception as exc:
                 set_setting("last_history_sync_error", str(exc)[:300])
                 log.exception("Ошибка цикла отслеживания матчей")
-            await asyncio.sleep(wait_seconds)
+            try:
+                await asyncio.wait_for(RECENT_MATCH_EVENT.wait(), timeout=wait_seconds)
+                RECENT_MATCH_EVENT.clear()
+                log.info("Новый матч Петека появился в recently-fetched; запускаю внеплановую синхронизацию истории")
+            except asyncio.TimeoutError:
+                pass
 
 
 # --- Public Steam presence + Discord Rich Presence integrations -----------------
@@ -1796,6 +1857,12 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     history_error = get_setting("last_history_sync_error") or ""
     history_line = (f"ошибка: {history_error[:140]}" if history_error else
                     (f"обновлена {history_age // 60} мин. назад" if history_age is not None else "ещё не синхронизировалась"))
+    recent_seen = int(get_setting("recent_index_seen_at") or 0)
+    recent_age = max(0, now - recent_seen) if recent_seen else None
+    recent_id = get_setting("recent_index_match_id") or ""
+    recent_error = get_setting("recent_index_error") or ""
+    recent_line = (f"ошибка: {recent_error[:100]}" if recent_error else
+                   (f"проверен {recent_age} сек. назад; последний матч: {recent_id or 'не найден'}" if recent_age is not None else "ожидает первой проверки"))
     steam = steam_presence_snapshot(max_age=300)
     if not STEAM_API_KEY:
         steam_line = "не подключён: нужен личный Steam Web API Key; Discord продолжает работать"
@@ -1813,6 +1880,7 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Discord Voice: {voice_line}\n\n"
         f"Deadlock: {deadlock_line}\n"
         f"История матчей: {history_line}\n"
+        f"Свежий индекс матчей: {recent_line}\n"
         f"Steam Web API: {steam_line}\n\n"
         f"Discord-событий принято: {get_setting('discord_event_count') or '0'}\n"
         "Важно: если источник не прислал свежих данных, статус считается неизвестным, а не офлайн."
@@ -2231,6 +2299,7 @@ async def post_init(app: Application):
     init_db()
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
+    app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
     app.bot_data["daily_task"] = asyncio.create_task(daily_report_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
     if STEAM_API_KEY:
@@ -2240,7 +2309,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "live_task", "daily_task", "inactivity_task", "steam_presence_task", "discord_presence_task"):
+    for name in ("poll_task", "live_task", "recent_index_task", "daily_task", "inactivity_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
@@ -2281,7 +2350,7 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 4.8 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 4.9 запускается; steam_poll=%s сек.; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

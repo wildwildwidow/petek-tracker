@@ -1,29 +1,23 @@
-PETEK TRACKER 4.8 — ПЕРЕМЕННЫЕ RAILWAY
-
-Обязательные:
+ОБЯЗАТЕЛЬНЫЕ ПЕРЕМЕННЫЕ RAILWAY
 BOT_TOKEN=токен Telegram
-GROQ_API_KEY=личный ключ Groq
+GROQ_API_KEY=ключ Groq
 DEADLOCK_ACCOUNT_ID=1139961687
-
-Discord:
 DISCORD_BOT_TOKEN=токен Discord-бота
 DISCORD_USER_ID=634943723062558730
-DISCORD_GUILD_ID=ID общего сервера (необязательно)
 
-Steam (необязательно, но нужно для отдельного подтверждения запуска игры):
+ЖЕЛАТЕЛЬНЫЕ
 STEAM_API_KEY=личный Steam Web API Key
 STEAM_ID64=76561199100227415
-STEAM_POLL_SECONDS=45
+DEADLOCK_API_KEY=ключ Deadlock API (если есть)
+PETEK_TG_USERNAME=reconsc1ous
 
-Рекомендуемые:
-GROQ_MODEL=openai/gpt-oss-20b
-AI_MAX_REPLY_TOKENS=1200
-AI_HISTORY_LIMIT=12
-AI_REPLY_COOLDOWN=3
-POLL_SECONDS=420
+НАСТРОЙКИ ПО УМОЛЧАНИЮ
+STEAM_POLL_SECONDS=45
 LIVE_POLL_SECONDS=20
+RECENT_FETCH_POLL_SECONDS=30
+POLL_SECONDS=420
+AI_MAX_REPLY_TOKENS=1200
 TIMEZONE=Europe/Moscow
 DATABASE_PATH=/data/petek_tracker.sqlite3
-LOG_LEVEL=INFO
 
-Не удаляйте переменные, которые уже настроены, и не удаляйте Volume /data. Никогда не публикуйте токены в GitHub.
+Не удаляйте существующие секреты и Volume /data. Не публикуйте ключи в GitHub.
