@@ -30,6 +30,9 @@ TIMEZONE_NAME = os.getenv("TIMEZONE", "Europe/Moscow").strip() or "UTC"
 DB_PATH = os.getenv("DATABASE_PATH", "petek_tracker.sqlite3").strip()
 LIVE_POLL_SECONDS = max(15, int(os.getenv("LIVE_POLL_SECONDS", "25")))
 LIVE_QUERY_TABLE = os.getenv("LIVE_QUERY_TABLE", "player_controller").strip() or "player_controller"
+if not LIVE_QUERY_TABLE.replace("_", "").isalnum():
+    log.warning("Недопустимое имя LIVE_QUERY_TABLE; используем player_controller")
+    LIVE_QUERY_TABLE = "player_controller"
 DEADLOCK_API_KEY = os.getenv("DEADLOCK_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
@@ -46,6 +49,7 @@ STICKER_REPLY_COOLDOWN = max(60, int(os.getenv("STICKER_REPLY_COOLDOWN", "900"))
 INACTIVITY_NUDGE_HOURS = max(24, int(os.getenv("INACTIVITY_NUDGE_HOURS", "48")))
 INACTIVITY_REPEAT_HOURS = max(24, int(os.getenv("INACTIVITY_REPEAT_HOURS", "72")))
 ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
+PROFILE_URL = f"https://api.deadlock-api.com/v1/players/{ACCOUNT_ID}/rank"
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 
 try:
@@ -89,6 +93,21 @@ def init_db():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(matches)").fetchall()}
         if "notified" not in columns:
             conn.execute("ALTER TABLE matches ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+        # Richer post-match fields from the official Deadlock API; old databases migrate in place.
+        extra_columns = {
+            "net_worth": "INTEGER NOT NULL DEFAULT 0",
+            "last_hits": "INTEGER NOT NULL DEFAULT 0",
+            "denies": "INTEGER NOT NULL DEFAULT 0",
+            "hero_level": "INTEGER NOT NULL DEFAULT 0",
+            "game_mode": "INTEGER",
+            "match_mode": "INTEGER",
+            "match_result": "INTEGER",
+            "objectives_mask_team0": "INTEGER",
+            "objectives_mask_team1": "INTEGER",
+        }
+        for column, definition in extra_columns.items():
+            if column not in columns:
+                conn.execute(f"ALTER TABLE matches ADD COLUMN {column} {definition}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ai_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -224,11 +243,23 @@ async def collect_group_sticker(update: Update, context: ContextTypes.DEFAULT_TY
     remember_sticker(message.sticker)
 
 
+def outcome_label(outcome):
+    return {
+        0: "недействительный результат",
+        1: "победа",
+        2: "поражение",
+        3: "штрафной результат",
+        4: "штрафной результат группы",
+        5: "матч не засчитан",
+    }.get(int(outcome or 0), "неизвестный результат")
+
+
 def petek_data_context():
-    """Build a factual snapshot from the same DB used by tracker loops."""
-    rows = fetch_recent_matches(20)
+    """Create a timestamped, evidence-based player snapshot for every AI turn."""
+    rows = fetch_recent_matches(30)
     initialized = get_setting("initialized") == "1"
     sync_at = int(get_setting("last_history_sync_at") or 0)
+    sync_error = get_setting("last_history_sync_error") or ""
     live_status = get_setting("live_stream_status") or "ожидание"
     live_match_id = get_setting("last_live_match_id") or ""
     live_updated = int(get_setting("last_live_stats_at") or 0)
@@ -241,43 +272,53 @@ def petek_data_context():
             live_stats = None
 
     with connect_db() as conn:
-        all_wins, all_losses, all_matches = conn.execute(
+        wins, losses, total = conn.execute(
             "SELECT SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), "
-            "SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END), "
-            "COUNT(*) FROM matches WHERE outcome IN (1,2)"
+            "SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END), COUNT(*) "
+            "FROM matches WHERE outcome IN (1,2)"
         ).fetchone()
-    all_wins = int(all_wins or 0)
-    all_losses = int(all_losses or 0)
-    all_matches = int(all_matches or 0)
-    if rows:
-        total_wins = all_wins
-        total_losses = all_losses
-        total = all_matches
-        latest = rows[0]
-        last_match = {
-            "result": "победа" if latest[2] == 1 else "поражение",
-            "started_at": datetime.fromtimestamp(latest[1], LOCAL_TZ).strftime("%d.%m.%Y %H:%M"),
-            "kda": f"{latest[3]}/{latest[4]}/{latest[5]}",
-            "duration_min": round((latest[7] or 0) / 60),
-            "match_id": latest[0],
-        }
-        coverage = f"вся сохранённая история ({total} матчей)"
-        history = f"База матчей инициализирована: да. В охвате {coverage}: побед {total_wins}, поражений {total_losses}, winrate {total_wins / total * 100:.1f}%. Последний матч: {last_match['result']}, {last_match['kda']}, {last_match['started_at']}, длительность {last_match['duration_min']} мин."
-    else:
-        history = "Сохранённых матчей пока нет. Первичная синхронизация: " + ("выполнена, но история пуста" if initialized else "ещё не завершена") + ". Не выдумывай статистику и не проси присылать её вручную."
-
-    if sync_at:
-        sync_text = datetime.fromtimestamp(sync_at, LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
-    else:
-        sync_text = "ещё не было успешной синхронизации"
+    wins, losses, total = int(wins or 0), int(losses or 0), int(total or 0)
     now_ts = int(datetime.now(timezone.utc).timestamp())
-    if live_status in {"active", "streaming", "connected"} and live_updated and now_ts - live_updated <= 180:
-        live_text = f"Похоже, Петек сейчас в активном матче {live_match_id}. Последнее live-обновление {now_ts - live_updated} сек. назад. Данные: {json.dumps(live_stats or {}, ensure_ascii=False)}."
-    elif live_match_id and live_status in {"pending", "retry", "connecting"}:
-        live_text = f"Активный матч {live_match_id} был найден, но live-поток имеет статус {live_status}; не утверждай, что видишь события в реальном времени."
+    lines = ["АКТУАЛЬНЫЙ СНИМОК ТРЕКЕРА. ФАКТЫ НИЖЕ ПРИОРИТЕТНЕЕ ПРЕДПОЛОЖЕНИЙ."]
+    lines.append(f"Steam Account ID Петека: {ACCOUNT_ID}. База первично синхронизирована: {'да' if initialized else 'нет'}.")
+    if rows:
+        last = rows[0]
+        last_age = max(0, now_ts - int(last[1]))
+        lines.append(f"ПОСЛЕДНЯЯ ИГРОВАЯ АКТИВНОСТЬ: {outcome_label(last[2])}; K/D/A {last[3]}/{last[4]}/{last[5]}, {datetime.fromtimestamp(last[1], LOCAL_TZ).strftime('%d.%m.%Y %H:%M')}; прошло примерно {last_age//3600} ч.")
+        if last_age >= 24:
+            lines.append(f"ПЕРЕРЫВ ПО СОХРАНЁННОЙ ИСТОРИИ: около {last_age//86400} дн.")
+    if total:
+        wr = wins / total * 100
+        lines.append(f"ЗАСЧИТАННАЯ СТАТИСТИКА: {total} матчей, {wins} побед, {losses} поражений, винрейт {wr:.1f}%. Это только матчи, которые вернул API и сохранила база, не гарантированно вся карьера Steam.")
+        recent10 = [r for r in rows[:10] if r[2] in (1, 2)]
+        if recent10:
+            rw = sum(1 for r in recent10 if r[2] == 1)
+            rd = sum(1 for r in recent10 if r[2] == 2)
+            rk = sum(r[3] for r in recent10); rdeath = sum(r[4] for r in recent10); ra = sum(r[5] for r in recent10)
+            lines.append(f"ПОСЛЕДНИЕ {len(recent10)} ЗАСЧИТАННЫХ МАТЧЕЙ: {rw} побед / {rd} поражений; суммарный K/D/A {rk}/{rdeath}/{ra}; средний K/D/A {rk/len(recent10):.1f}/{rdeath/len(recent10):.1f}/{ra/len(recent10):.1f}.")
+    elif not rows:
+        lines.append("СОХРАНЁННЫХ МАТЧЕЙ НЕТ. Не говори, что у тебя нет доступа к Петьку вообще; скажи, что локальная история ещё не получила матчей и проверь состояние синхронизации.")
     else:
-        live_text = f"Сейчас активный матч не подтверждён. Статус мониторинга: {live_status}."
-    return ("АКТУАЛЬНЫЕ ДАННЫЕ ТРЕКЕРА (используй их в ответе):\n" + history + "\nПоследняя успешная синхронизация истории: " + sync_text + ".\n" + live_text + "\nОхват статистики ограничен сохранёнными матчами; не называй его всей карьерой.")
+        lines.append("В базе есть матчи, но пока нет засчитанных побед/поражений для расчёта винрейта.")
+    if sync_at:
+        age = max(0, now_ts-sync_at)
+        lines.append(f"ПОСЛЕДНЯЯ УСПЕШНАЯ СИНХРОНИЗАЦИЯ ИСТОРИИ: {age//60} мин. назад.")
+    else:
+        lines.append("УСПЕШНОЙ СИНХРОНИЗАЦИИ ИСТОРИИ ЕЩЁ НЕ БЫЛО.")
+    if sync_error:
+        lines.append(f"ПОСЛЕДНЯЯ ОШИБКА СИНХРОНИЗАЦИИ: {sync_error[:250]}.")
+    live_age = now_ts-live_updated if live_updated else None
+    if live_status == "active" and live_match_id and live_age is not None and live_age <= 120:
+        lines.append(f"LIVE: подтверждённый матч {live_match_id}; обновление {live_age} сек. назад. Последние доступные данные: {json.dumps(live_stats or {}, ensure_ascii=False)}.")
+        lines.append("Используй live-цифры как последний снимок, а не как гарантию, что каждое событие видно мгновенно.")
+    elif live_match_id and live_status in {"pending", "retry", "connecting"}:
+        lines.append(f"LIVE: активный матч {live_match_id} найден, но поток сейчас {live_status}; live-цифр пока нет или они устарели.")
+    elif live_status == "active" and live_age is not None:
+        lines.append(f"LIVE: последнее обновление устарело ({live_age} сек.); не утверждай, что Петек прямо сейчас играет.")
+    else:
+        lines.append(f"LIVE: активный матч не подтверждён. Состояние наблюдателя: {live_status}.")
+    lines.append("Правило ответов: на вопросы о победах/последнем матче/перерыве отвечай числами из этого снимка. Всегда обозначай охват как сохранённую историю. Не проси пользователя присылать статистику вручную.")
+    return "\n".join(lines)
 
 
 async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -390,44 +431,81 @@ async def maybe_send_sticker(bot, chat_id, kind="general"):
 
 
 def match_review_text():
-    rows = fetch_recent_matches(10)
+    rows = [r for r in fetch_recent_matches(40) if r[2] in (1, 2)][:10]
     if not rows:
-        return "Пока недостаточно матчей для разбора. Сначала Петьку нужно поймать за игрой."
+        return "Пока недостаточно засчитанных матчей для разбора. Сначала Петьку нужно поймать за игрой."
     total = len(rows)
     wins = sum(1 for row in rows if row[2] == 1)
     losses = sum(1 for row in rows if row[2] == 2)
     kills = sum(row[3] for row in rows)
     deaths = sum(row[4] for row in rows)
     assists = sum(row[5] for row in rows)
-    avg_k = kills / total
-    avg_d = deaths / total
-    avg_a = assists / total
+    avg_k, avg_d, avg_a = kills / total, deaths / total, assists / total
     wr = wins / total * 100
+    with connect_db() as conn:
+        ids = [int(row[0]) for row in rows]
+        marks = ",".join("?" for _ in ids)
+        details = conn.execute(
+            f"SELECT AVG(net_worth), AVG(last_hits), AVG(denies), AVG(hero_level) FROM matches WHERE match_id IN ({marks})",
+            ids,
+        ).fetchone()
+    avg_nw, avg_lh, avg_denies, avg_level = [float(v or 0) for v in details]
     if avg_d >= 9:
-        verdict = "Главная проблема по доступным данным — частые смерти. Стоит внимательнее выбирать моменты для входа в драку и отхода."
+        verdict = "Главный сигнал — частые смерти. Нужен разбор причин и таймингов, но одни итоговые цифры не доказывают плохое позиционирование."
     elif avg_k + avg_a < avg_d:
-        verdict = "По сумме убийств и ассистов Петьку пока слишком часто обгоняют смерти. Нужно больше безопасного участия в командных действиях."
+        verdict = "Смерти часто перевешивают убийства и ассисты. Стоит проверить участие в драках и выбор моментов для входа."
     elif wr >= 60:
-        verdict = "Результаты хорошие, но это не повод объявлять Петька киберспортсменом. Стабильность ещё нужно доказать."
+        verdict = "Результаты последних игр сильные. Но важно проверить, не держится ли винрейт на отдельных удачных матчах."
     else:
-        verdict = "Пока смешанная картина. Одного K/D/A недостаточно, чтобы обвинять билд или позиционирование — нужны игровые события и подробная статистика."
+        verdict = "Картина смешанная. Для уверенного вывода нужны данные реплея, составы и тайминги, а не только K/D/A."
+    extra = []
+    if avg_nw:
+        extra.append(f"средний net worth {avg_nw:,.0f}".replace(",", " "))
+    if avg_lh:
+        extra.append(f"средние last hits {avg_lh:.1f}")
+    if avg_denies:
+        extra.append(f"средние denies {avg_denies:.1f}")
+    if avg_level:
+        extra.append(f"средний уровень {avg_level:.1f}")
+    detail_line = "\n".join(extra) if extra else "Дополнительные показатели пока отсутствуют в API-ответах."
     return (
-        f"🧾 РАЗБОР ПОСЛЕДНИХ {total} МАТЧЕЙ\n\n"
+        f"🧾 РАЗБОР ПОСЛЕДНИХ {total} ЗАСЧИТАННЫХ МАТЧЕЙ\n\n"
         f"Победы/поражения: {wins}/{losses} · Winrate: {wr:.1f}%\n"
-        f"Средний K/D/A: {avg_k:.1f}/{avg_d:.1f}/{avg_a:.1f}\n\n"
-        f"{verdict}\n\n"
-        "Это вывод только по сохранённой статистике, а не анализ реплея."
+        f"Средний K/D/A: {avg_k:.1f}/{avg_d:.1f}/{avg_a:.1f}\n"
+        f"{detail_line}\n\n{verdict}\n\n"
+        "Это вывод по сохранённой статистике, а не анализ реплея."
     )
 
 
+
 def insert_match(match):
-    """Returns True only if this match was newly inserted."""
+    """Upsert match facts; return True only for a newly discovered match."""
     match_id = int(match["match_id"])
     with connect_db() as conn:
-        cur = conn.execute("""
-            INSERT OR IGNORE INTO matches
-            (match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,notified)
-            VALUES (?,?,?,?,?,?,?,?,0)
+        existed = conn.execute("SELECT 1 FROM matches WHERE match_id=?", (match_id,)).fetchone() is not None
+        conn.execute("""
+            INSERT INTO matches
+            (match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,notified,
+             net_worth,last_hits,denies,hero_level,game_mode,match_mode,match_result,
+             objectives_mask_team0,objectives_mask_team1)
+            VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(match_id) DO UPDATE SET
+                start_time=excluded.start_time,
+                outcome=excluded.outcome,
+                kills=excluded.kills,
+                deaths=excluded.deaths,
+                assists=excluded.assists,
+                hero_id=excluded.hero_id,
+                duration=excluded.duration,
+                net_worth=excluded.net_worth,
+                last_hits=excluded.last_hits,
+                denies=excluded.denies,
+                hero_level=excluded.hero_level,
+                game_mode=excluded.game_mode,
+                match_mode=excluded.match_mode,
+                match_result=excluded.match_result,
+                objectives_mask_team0=excluded.objectives_mask_team0,
+                objectives_mask_team1=excluded.objectives_mask_team1
         """, (
             match_id,
             int(match.get("start_time", 0)),
@@ -437,9 +515,19 @@ def insert_match(match):
             int(match.get("player_assists", 0)),
             match.get("hero_id"),
             int(match.get("match_duration_s", 0)),
+            int(match.get("net_worth", 0) or 0),
+            int(match.get("last_hits", 0) or 0),
+            int(match.get("denies", 0) or 0),
+            int(match.get("hero_level", 0) or 0),
+            match.get("game_mode"),
+            match.get("match_mode"),
+            match.get("match_result"),
+            match.get("objectives_mask_team0"),
+            match.get("objectives_mask_team1"),
         ))
         conn.commit()
-        return cur.rowcount == 1
+        return not existed
+
 
 
 def mark_match_notified(match_id):
@@ -452,7 +540,7 @@ def pending_notifications(limit=100):
     with connect_db() as conn:
         return conn.execute("""
             SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration
-            FROM matches WHERE notified=0 AND outcome IN (1,2)
+            FROM matches WHERE notified=0 AND outcome IN (1,2,3,4,5)
             ORDER BY start_time ASC LIMIT ?
         """, (limit,)).fetchall()
 
@@ -473,24 +561,42 @@ def fetch_recent_matches(limit=10):
     with connect_db() as conn:
         return conn.execute("""
             SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration
-            FROM matches WHERE outcome IN (1,2)
+            FROM matches
             ORDER BY start_time DESC LIMIT ?
         """, (limit,)).fetchall()
 
 
 async def fetch_history(client):
     response = await client.get(API_URL, timeout=30)
-    if response.status_code in (429, 503, 504):
+    if response.status_code == 429:
+        # The API may return its cached ClickHouse history as a fallback on Steam quota exhaustion.
+        try:
+            fallback_payload = response.json()
+        except Exception:
+            fallback_payload = None
+        if isinstance(fallback_payload, list):
+            payload = fallback_payload
+        else:
+            retry_after = response.headers.get("Retry-After", "")
+            raise ApiTemporarilyUnavailable(
+                f"Deadlock API HTTP 429; Retry-After={retry_after or 'не указан'}",
+                int(retry_after) if retry_after.isdigit() else None,
+            )
+    elif response.status_code in (503, 504):
         retry_after = response.headers.get("Retry-After", "")
         raise ApiTemporarilyUnavailable(
             f"Deadlock API HTTP {response.status_code}; Retry-After={retry_after or 'не указан'}",
             int(retry_after) if retry_after.isdigit() else None,
         )
-    response.raise_for_status()
-    payload = response.json()
+    else:
+        response.raise_for_status()
+        payload = response.json()
+    if isinstance(payload, dict) and payload.get("error"):
+        raise ValueError(f"Deadlock API вернул ошибку истории: {str(payload.get('error'))[:300]}")
     if not isinstance(payload, list):
         raise ValueError(f"Неожиданный формат истории матчей: {type(payload).__name__}")
-    return sorted(payload, key=lambda item: int(item.get("start_time", 0)))
+    valid = [item for item in payload if isinstance(item, dict) and item.get("match_id") is not None and item.get("start_time") is not None]
+    return sorted(valid, key=lambda item: int(item.get("start_time", 0)))
 
 
 class ApiTemporarilyUnavailable(Exception):
@@ -524,8 +630,15 @@ def build_match_message(match):
             "СРОЧНО ВЫЗЫВАЙТЕ ТЕХПОДДЕРЖКУ. ПЕТЕК НАЖАЛ НА ПОИСК МАТЧА 😂",
         ])
         ending = "НЕ РАССТРАИВАЙСЯ. СЛЕДУЮЩИЙ МАТЧ МОЖНО ПРОИГРАТЬ ЕЩЁ КРАСИВЕЕ."
+    elif outcome in (3, 4):
+        intro = "⚠️ ПЕТЕК ПОЛУЧИЛ ШТРАФНОЙ РЕЗУЛЬТАТ. ЭТО УЖЕ НЕ ПРОСТО НЕУДАЧНЫЙ МАТЧ."
+        ending = "Результат сохранён отдельно и не включён в обычный винрейт."
+    elif outcome == 5:
+        intro = "ℹ️ МАТЧ ПЕТЕКА НЕ БЫЛ ЗАСЧИТАН."
+        ending = "Записал активность, но не прибавляю её к победам или поражениям."
     else:
-        return None
+        intro = "ℹ️ ПЕТЕК ЗАВЕРШИЛ МАТЧ С НЕОБЫЧНЫМ РЕЗУЛЬТАТОМ."
+        ending = "Сохранил событие, но не включаю его в винрейт."
 
     if deaths >= 10:
         comment = "ДЕСЯТЬ СМЕРТЕЙ И БОЛЬШЕ. ПЕТЕК, ТЫ ТАМ ПРОПУСК ОФОРМИЛ?"
@@ -549,7 +662,8 @@ async def send_match(bot, chat_id, match):
     if not message:
         return
     await bot.send_message(chat_id=chat_id, text=message)
-    kind = "win" if int(match.get("player_match_outcome", 0)) == 1 else "loss"
+    outcome = int(match.get("player_match_outcome", 0))
+    kind = "win" if outcome == 1 else "loss" if outcome == 2 else "general"
     await maybe_send_sticker(bot, chat_id, kind)
 
 
@@ -608,7 +722,8 @@ def active_matches_from_payload(payload):
 
 
 async def find_petek_active_match(client):
-    response = await client.get(ACTIVE_MATCHES_URL, timeout=20)
+    # account_ids filter avoids relying on the watch-tab's top-200 global matches.
+    response = await client.get(ACTIVE_MATCHES_URL, params={"account_ids": str(int(ACCOUNT_ID))}, timeout=20)
     if response.status_code in (429, 503, 504):
         retry_after = response.headers.get("Retry-After", "")
         raise ApiTemporarilyUnavailable(
@@ -618,7 +733,7 @@ async def find_petek_active_match(client):
     response.raise_for_status()
     for match in active_matches_from_payload(response.json()):
         players = match.get("players") or []
-        if any(steam_id_matches(player.get("account_id", player.get("steam_id"))) for player in players):
+        if any(steam_id_matches(player.get("account_id", player.get("steam_id"))) for player in players if isinstance(player, dict)):
             match_id = match.get("match_id")
             if match_id:
                 return match
@@ -760,7 +875,14 @@ async def watch_live_match(app, client, match, announce=False):
                 raise RuntimeError(f"Live stream HTTP {response.status_code}: {body}")
             response.raise_for_status()
             set_setting("live_stream_status", "active")
-            async for line in response.aiter_lines():
+            stream_lines = response.aiter_lines().__aiter__()
+            while True:
+                try:
+                    line = await asyncio.wait_for(stream_lines.__anext__(), timeout=120)
+                except StopAsyncIteration:
+                    return False
+                except asyncio.TimeoutError as exc:
+                    raise RuntimeError("Live-поток молчит более 120 секунд; переподключаюсь") from exc
                 if line.startswith("event:"):
                     event_name = line[6:].strip()
                 elif line.startswith("data:"):
@@ -776,7 +898,7 @@ async def watch_live_match(app, client, match, announce=False):
                             continue
                         if event_name == "end":
                             log.info("Live stream завершён для матча %s", match_id)
-                            return
+                            return True
                         if event_name == "error":
                             raise RuntimeError(f"Live stream error: {raw[:400]}")
                         # Stream may wrap the row; accept both direct and nested payloads.
@@ -784,7 +906,7 @@ async def watch_live_match(app, client, match, announce=False):
                         if not isinstance(row, dict):
                             event_name = "message"
                             continue
-                        player_id = row.get("steam_id", row.get("account_id"))
+                        player_id = next((row.get(key) for key in ("steam_id", "account_id", "m_steamID", "steamid", "player_steam_id") if row.get(key) is not None), None)
                         if player_id is None or not steam_id_matches(player_id):
                             event_name = "message"
                             continue
@@ -793,9 +915,11 @@ async def watch_live_match(app, client, match, announce=False):
                             "deaths": int(row.get("deaths", 0) or 0),
                             "assists": int(row.get("assists", 0) or 0),
                             "net_worth": int(row.get("net_worth", 0) or 0),
-                            "hero_damage": int(row.get("hero_damage", 0) or 0),
+                            "hero_damage": int(row.get("hero_damage", row.get("player_damage", 0)) or 0),
+                            "last_hits": int(row.get("last_hits", row.get("last_hits_denies", 0)) or 0),
+                            "hero_id": row.get("hero_id", row.get("m_nHeroID")),
                         }
-                        elapsed = int(float(row.get("game_time", row.get("duration_s", 0)) or 0))
+                        elapsed = int(float(row.get("game_time", row.get("duration_s", row.get("game_time_s", 0))) or 0))
                         set_setting("last_live_stats_json", json.dumps({**stats, "elapsed_seconds": elapsed}, ensure_ascii=False))
                         set_setting("last_live_stats_at", int(datetime.now(timezone.utc).timestamp()))
                         set_setting("live_stream_status", "active")
@@ -856,9 +980,12 @@ async def live_match_loop(app: Application):
                         if announce:
                             set_setting("last_live_announced_match_id", match_id)
                         try:
-                            await watch_live_match(app, client, match, announce=announce)
-                            set_setting("live_stream_status", "ended")
-                            log.info("Live-поток матча %s завершён", match_id)
+                            stream_ended = await watch_live_match(app, client, match, announce=announce)
+                            set_setting("live_stream_status", "ended" if stream_ended else "retry")
+                            log.info("Live-поток матча %s завершён=%s", match_id, stream_ended)
+                            if not stream_ended:
+                                await asyncio.sleep(45)
+                                continue
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
@@ -905,6 +1032,7 @@ async def poll_loop(app: Application):
             try:
                 history = await fetch_history(client)
                 set_setting("last_history_sync_at", int(datetime.now(timezone.utc).timestamp()))
+                set_setting("last_history_sync_error", "")
                 if history:
                     if not initialized:
                         # Initial import: seed database without posting old matches to the group.
@@ -944,12 +1072,15 @@ async def poll_loop(app: Application):
                 else:
                     log.info("API вернул пустую историю; ждём следующей проверки")
             except ApiTemporarilyUnavailable as exc:
+                set_setting("last_history_sync_error", str(exc)[:300])
                 log.warning("%s", exc)
                 if exc.retry_after:
                     wait_seconds = max(POLL_SECONDS, min(exc.retry_after, 3600))
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
+                set_setting("last_history_sync_error", f"Сетевая ошибка: {str(exc)[:250]}")
                 log.exception("Сетевая ошибка при запросе Deadlock API")
-            except Exception:
+            except Exception as exc:
+                set_setting("last_history_sync_error", str(exc)[:300])
                 log.exception("Ошибка цикла отслеживания матчей")
             await asyncio.sleep(wait_seconds)
 
@@ -962,7 +1093,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "а после матча присылаю итог.\n\n"
         "Я также умею общаться через ИИ: отвечать на сообщения, обсуждать Deadlock, спорить по делу "
         "и пересматривать мнение, если меня убедили.\n\n"
-        "Команды: /setgroup, /stats, /last, /wr, /health, /ai, /forgetai, /help."
+        "Команды: /setgroup, /stats, /last, /career, /activity, /wr, /review, /health, /ai, /forgetai, /help."
     )
 
 
@@ -981,6 +1112,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/wr — винрейт за сегодня; /wr YYYY-MM-DD — за дату\n"
         "/stats — сводка последних 10 матчей\n"
         "/last — последний матч\n"
+        "/career — вся сохранённая история и винрейт\n"
+        "/activity — сколько времени Петек не играл\n"
         "/health — состояние бота и мониторинга\n"
         "/review — разбор последних матчей по доступной статистике\n"
         "/poke — проверить перерыв Петека и позвать его обратно\n"
@@ -1051,9 +1184,9 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows = fetch_recent_matches(10)
+    rows = [r for r in fetch_recent_matches(30) if r[2] in (1, 2)][:10]
     if not rows:
-        await update.message.reply_text("Пока нет сохранённых матчей. Дождись первой синхронизации API.")
+        await update.message.reply_text("Пока нет засчитанных сохранённых матчей. Дождись первой синхронизации API.")
         return
     wins = sum(1 for row in rows if row[2] == 1)
     losses = sum(1 for row in rows if row[2] == 2)
@@ -1070,13 +1203,48 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def cmd_career(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with connect_db() as conn:
+        wins, losses, total = conn.execute("SELECT SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END), COUNT(*) FROM matches WHERE outcome IN (1,2)").fetchone()
+        first = conn.execute("SELECT MIN(start_time) FROM matches").fetchone()[0]
+        last = conn.execute("SELECT MAX(start_time) FROM matches").fetchone()[0]
+    wins, losses, total = int(wins or 0), int(losses or 0), int(total or 0)
+    if not total:
+        await update.effective_message.reply_text("В базе пока нет завершённых матчей. Синхронизация ещё не наполнила историю.")
+        return
+    wr = wins / total * 100
+    first_text = datetime.fromtimestamp(first, LOCAL_TZ).strftime('%d.%m.%Y') if first else '—'
+    last_text = datetime.fromtimestamp(last, LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if last else '—'
+    await update.effective_message.reply_text(
+        f"📚 СОХРАНЁННАЯ КАРЬЕРА ПЕТЕКА\n\nМатчей в базе: {total}\nПобед: {wins}\nПоражений: {losses}\nWinrate: {wr:.1f}%\nПервый матч в базе: {first_text}\nПоследний матч: {last_text}\n\nЭто весь объём, который удалось получить и сохранить из Deadlock API, а не гарантированно вся история Steam."
+    )
+
+
+async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    rows = fetch_recent_matches(1)
+    if not rows:
+        await update.effective_message.reply_text("Последний матч пока неизвестен: база ждёт успешной синхронизации.")
+        return
+    last = int(rows[0][1])
+    hours = max(0, int((datetime.now(LOCAL_TZ).timestamp() - last) / 3600))
+    if hours < 24:
+        text = f"Петек играл примерно {hours} ч. назад. Пока не успел зарасти пылью."
+    else:
+        days = hours // 24
+        text = f"Последний сохранённый матч Петека был примерно {days} дн. назад. Пора напомнить ему, где находится кнопка поиска."
+    sync = int(get_setting('last_history_sync_at') or 0)
+    if not sync or datetime.now(timezone.utc).timestamp()-sync > POLL_SECONDS*3:
+        text += "\n⚠️ История давно не обновлялась — оценка перерыва может быть устаревшей."
+    await update.effective_message.reply_text(text)
+
+
 async def cmd_last(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = fetch_recent_matches(1)
     if not rows:
         await update.message.reply_text("Пока нет сохранённых матчей. Подожди первую синхронизацию.")
         return
     match_id, start_time, outcome, kills, deaths, assists, hero_id, duration = rows[0]
-    result = "ПОБЕДА 🏆" if outcome == 1 else "ПОРАЖЕНИЕ 💀"
+    result = {1: "ПОБЕДА 🏆", 2: "ПОРАЖЕНИЕ 💀", 3: "ШТРАФНОЙ РЕЗУЛЬТАТ ⚠️", 4: "ШТРАФНОЙ РЕЗУЛЬТАТ ГРУППЫ ⚠️", 5: "МАТЧ НЕ ЗАСЧИТАН", 0: "НЕДЕЙСТВИТЕЛЬНЫЙ МАТЧ"}.get(outcome, "НЕИЗВЕСТНЫЙ РЕЗУЛЬТАТ")
     local_time = datetime.fromtimestamp(start_time, LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
     await update.message.reply_text(
         f"Последний матч Петека: {result}\n"
@@ -1140,6 +1308,9 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Проверка активных матчей: каждые {LIVE_POLL_SECONDS} сек.\n"
         f"История матчей: каждые {POLL_SECONDS // 60} мин.\n"
         f"Live-матч: {get_setting('last_live_match_id') or 'не найден'} ({get_setting('live_stream_status') or 'ожидание'})\n"
+        f"Последние live-данные: {(str(max(0, int(datetime.now(timezone.utc).timestamp()) - int(get_setting('last_live_stats_at') or 0))) + ' сек. назад') if get_setting('last_live_stats_at') and int(get_setting('last_live_stats_at') or 0) > 0 else 'ещё не получены'}\n"
+        f"Последнее обновление истории: {datetime.fromtimestamp(int(get_setting('last_history_sync_at') or 0), LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if get_setting('last_history_sync_at') else 'нет'}\n"
+        f"Ошибка синхронизации: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
         f"Стикеров в коллекции: {sticker_count}\n"
         f"Напоминание после перерыва: от {INACTIVITY_NUDGE_HOURS} часов."
     )
@@ -1151,9 +1322,7 @@ async def inactivity_nudge_loop(app: Application):
         try:
             now = datetime.now(LOCAL_TZ)
             chat_id = get_setting("group_chat_id")
-            checked_date = get_setting("last_inactivity_check_date")
-            if chat_id and now.hour >= 12 and checked_date != now.date().isoformat():
-                set_setting("last_inactivity_check_date", now.date().isoformat())
+            if chat_id:
                 rows = fetch_recent_matches(1)
                 if rows:
                     last_play = int(rows[0][1])
@@ -1244,6 +1413,8 @@ def main():
     app.add_handler(CommandHandler("wr", cmd_wr))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("last", cmd_last))
+    app.add_handler(CommandHandler("career", cmd_career))
+    app.add_handler(CommandHandler("activity", cmd_activity))
     app.add_handler(CommandHandler("health", cmd_health))
     app.add_handler(CommandHandler("review", cmd_review))
     app.add_handler(CommandHandler("stickers", cmd_stickers))
@@ -1253,7 +1424,7 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, collect_group_sticker))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
-    log.info("Petek Tracker 2.0 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
+    log.info("Petek Tracker 3.0 запускается; history_poll=%s сек.; live_poll=%s сек.; timezone=%s", POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
 

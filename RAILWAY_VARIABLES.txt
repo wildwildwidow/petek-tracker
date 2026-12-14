@@ -1,9 +1,11 @@
 Добавь/оставь в Railway → Service → Variables. Значения без кавычек.
 
 BOT_TOKEN=ТВОЙ_УЖЕ_СОЗДАННЫЙ_TELEGRAM_TOKEN
-GROQ_API_KEY=НОВЫЙ_СЕКРЕТНЫЙ_GROQ_KEY
+GROQ_API_KEY=ТВОЙ_НОВЫЙ_СЕКРЕТНЫЙ_GROQ_KEY
 GROQ_MODEL=openai/gpt-oss-20b
 DEADLOCK_ACCOUNT_ID=1139961687
+# Необязательно: ключ Deadlock API; повышает лимиты некоторых запросов/live-потока.
+DEADLOCK_API_KEY=
 POLL_SECONDS=420
 LIVE_POLL_SECONDS=25
 LIVE_QUERY_TABLE=player_controller
@@ -17,4 +19,4 @@ INACTIVITY_NUDGE_HOURS=48
 INACTIVITY_REPEAT_HOURS=72
 LOG_LEVEL=INFO
 
-Не добавляй ключи в GitHub. Не меняй BOT_TOKEN, если он работает. Сохрани Railway Volume с Mount Path /data.
+Не добавляй ключи в GitHub. Не меняй BOT_TOKEN и GROQ_API_KEY, если они уже работают. Сохрани Railway Volume с Mount Path /data.
