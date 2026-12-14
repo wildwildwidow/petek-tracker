@@ -1,4 +1,4 @@
-ТРЕКЕР ПЕТЬКИ 5.0 — ПЕРЕМЕННЫЕ RAILWAY
+ТРЕКЕР ПЕТЬКИ 5.1 — ПЕРЕМЕННЫЕ RAILWAY
 
 Не удаляйте уже существующие переменные. Секреты не отправляйте в чат и не добавляйте в GitHub.
 
@@ -19,7 +19,7 @@ GROQ_MODEL=openai/gpt-oss-120b
 Рекомендуемые интервалы (необязательно; такие значения уже используются по умолчанию):
 LIVE_POLL_SECONDS=15
 ACTIVE_FALLBACK_POLL_SECONDS=45
-RECENT_FETCH_POLL_SECONDS=30
+RECENT_FETCH_POLL_SECONDS=12
 POLL_SECONDS=420
 STEAM_POLL_SECONDS=45
 ROAST_MIN_INTERVAL_MINUTES=75

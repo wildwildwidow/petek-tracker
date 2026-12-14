@@ -74,7 +74,7 @@ ACTIVE_CHECK_MAX_AGE = max(45, int(os.getenv("ACTIVE_CHECK_MAX_AGE", "90")))
 ACTIVE_MATCHES_URL = "https://api.deadlock-api.com/v1/matches/active"
 RECENTLY_FETCHED_URL = "https://api.deadlock-api.com/v1/matches/recently-fetched"
 RECENT_MATCH_EVENT = asyncio.Event()
-RECENT_FETCH_POLL_SECONDS = max(20, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "30")))
+RECENT_FETCH_POLL_SECONDS = max(10, int(os.getenv("RECENT_FETCH_POLL_SECONDS", "12")))
 LIVE_QUERY_URL = "https://api.deadlock-api.com/v1/matches/demo/live/query"
 
 try:
@@ -824,7 +824,10 @@ def fetch_recent_matches(limit=10):
 
 
 async def fetch_history(client):
-    response = await client.get(API_URL, timeout=30)
+    # Use the user's own Deadlock API key when configured; it improves access to
+    # queued/S3 metadata, but never force a Steam refetch from the history endpoint.
+    headers = {"X-API-KEY": DEADLOCK_API_KEY} if DEADLOCK_API_KEY else None
+    response = await client.get(API_URL, timeout=30, headers=headers)
     if response.status_code == 429:
         # The API may return its cached ClickHouse history as a fallback on Steam quota exhaustion.
         try:
@@ -1316,7 +1319,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.0"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.1"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 body = (await response.aread()).decode("utf-8", "replace")[:500]
@@ -1402,13 +1405,13 @@ async def watch_live_match(app, client, match, announce=False):
 
 
 async def recently_fetched_loop(app: Application):
-    """Use the public 10-minute ingestion index as a wake-up signal for history sync.
+    """Watch the Deadlock API ingest index and wake the match-history sync quickly.
 
-    This is NOT a live-match detector: the endpoint lists recently ingested match
-    records, not guaranteed ongoing games. It only prompts an authoritative
-    player-history refresh when Petek's match appears there.
+    Ingest uploads match IDs/salts to Deadlock API. The recently-fetched index is
+    an ingestion signal, NOT a live-match feed; it can surface a match only after
+    API processing and must not be used to claim that the player is still in-game.
     """
-    headers = {"User-Agent": "PetekTracker/5.0"}
+    headers = {"User-Agent": "PetekTracker/5.1"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=15) as client:
@@ -1433,19 +1436,36 @@ async def recently_fetched_loop(app: Application):
                     if any(player_is_petek(p) for p in players):
                         petek_matches.append(item)
                 if petek_matches:
-                    newest = max(petek_matches, key=lambda x: int(x.get("start_time") or 0))
+                    petek_matches.sort(key=lambda x: int(x.get("start_time") or 0), reverse=True)
+                    newest = petek_matches[0]
                     match_id = str(newest.get("match_id"))
+                    now_seen = int(datetime.now(timezone.utc).timestamp())
                     set_setting("recent_index_match_id", match_id)
-                    set_setting("recent_index_seen_at", int(datetime.now(timezone.utc).timestamp()))
+                    set_setting("recent_index_seen_at", now_seen)
                     set_setting("recent_index_error", "")
+                    set_setting("recent_index_petek_count", str(len(petek_matches)))
+                    # Wake history sync for any Petek match not yet stored OR not yet
+                    # announced. This is the hand-off from Petyok's local Ingest to Telegram.
+                    needs_sync = False
                     with connect_db() as conn:
-                        exists = conn.execute("SELECT 1 FROM matches WHERE match_id=?", (int(match_id),)).fetchone()
-                    if not exists:
-                        # Wake the slower authoritative history poll immediately.
+                        for candidate in petek_matches:
+                            try:
+                                candidate_id = int(candidate["match_id"])
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            row = conn.execute(
+                                "SELECT notified FROM matches WHERE match_id=?", (candidate_id,)
+                            ).fetchone()
+                            if row is None or int(row[0] or 0) == 0:
+                                needs_sync = True
+                                break
+                    if needs_sync:
+                        set_setting("recent_index_wakeup_at", now_seen)
                         RECENT_MATCH_EVENT.set()
                 else:
                     set_setting("recent_index_error", "")
                     set_setting("recent_index_seen_at", int(datetime.now(timezone.utc).timestamp()))
+                    set_setting("recent_index_petek_count", "0")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1456,7 +1476,7 @@ async def recently_fetched_loop(app: Application):
 
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/5.0"}
+    headers = {"User-Agent": "PetekTracker/5.1"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -1544,7 +1564,7 @@ async def live_match_loop(app: Application):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.0"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/5.1"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             try:
@@ -1840,7 +1860,7 @@ async def steam_presence_loop(app: Application):
         log.info("Steam presence выключен: не задан личный STEAM_API_KEY")
         return
     timeout = httpx.Timeout(12.0, connect=8.0)
-    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/5.0"}) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PetekTracker/5.1"}) as client:
         while True:
             try:
                 response = await client.get(
@@ -2655,7 +2675,8 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка поиска матча: {(get_setting('active_match_error') or 'нет')[:140]}\n"
         f"Способ поиска: {search_mode_label}; найдено матчей в списке: {get_setting('active_match_last_count') or '0'}\n"
         f"Петька распознан в последнем ответе: {'да' if get_setting('active_match_last_player_id') else 'нет'}\n"
-        f"Обновление истории: каждые {POLL_SECONDS // 60} мин.\n"
+        f"Лента новых матчей Ingest: проверка каждые {RECENT_FETCH_POLL_SECONDS} сек.; последний матч: {get_setting('recent_index_match_id') or 'пока нет'}; матчей Петьки в ленте: {get_setting('recent_index_petek_count') or '0'}\n"
+        f"Обновление истории: каждые {POLL_SECONDS // 60} мин. или сразу после сигнала Ingest\n"
         f"Текущая катка: {live_label}\n"
         f"Последние игровые данные: {live_data_age}\n"
         f"Последнее обновление истории: {datetime.fromtimestamp(int(get_setting('last_history_sync_at') or 0), LOCAL_TZ).strftime('%d.%m.%Y %H:%M') if get_setting('last_history_sync_at') else 'нет'}\n"
