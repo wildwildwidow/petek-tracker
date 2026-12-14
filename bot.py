@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.3"
+BOT_VERSION = "6.4"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -1186,9 +1186,10 @@ async def find_petek_active_match(client):
     now = int(datetime.now(timezone.utc).timestamp())
     last_fallback = int(get_setting("active_match_fallback_checked_at") or 0)
     if now - last_fallback < ACTIVE_FALLBACK_POLL_SECONDS:
+        # Do not erase the last fallback result during the throttle window.
+        # A filtered query can temporarily miss the player while the top-200
+        # fallback is deliberately rate-limited; the live loop has its own grace.
         set_setting("active_match_last_mode", "filtered_only_waiting_for_fallback")
-        set_setting("active_match_last_match_id", "")
-        set_setting("active_match_last_player_id", "")
         return None
     set_setting("active_match_fallback_checked_at", now)
     matches = await request_matches(None, "fallback_top200_scan")
@@ -1397,8 +1398,8 @@ async def watch_live_match(app, client, match, announce=False):
         await app.bot.send_message(
             chat_id=int(chat_id),
             text=(
-                f"🔴 ПЕТЕК уже в катке!\n\n"
-                f"ПЕТЕК сейчас играет в Deadlock.\n{hero_text}{comeback}\n"
+                f"🔴 ПЕТЕК уже в катке!\n"
+                f"{hero_text}{comeback}\n"
                 "Катка найдена — слежу за доступными событиями и статистикой. Постараюсь не мешать, "
                 "но если игра сама попросит roast, я рядом."
             ),
@@ -1962,10 +1963,9 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         return
 
     try:
-        should_ping = (new_game and not old_game) or (new_stream and not old_stream)
+        # The summary already contains the single canonical subject "ПЕТЕК".
+        # Never prepend the name again: this used to produce "ПЕТЕК, 🎮 ПЕТЕК...".
         message = re.sub(r"@\w+", "ПЕТЕК", message)
-        if should_ping and not message.upper().startswith("ПЕТЕК"):
-            message = f"ПЕТЕК, {message}"
         await app.bot.send_message(chat_id=int(chat_id), text=message, disable_web_page_preview=True)
         _save_json_setting("activity_notified_state", {
             "signature": signature,

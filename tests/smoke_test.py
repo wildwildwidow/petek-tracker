@@ -112,5 +112,24 @@ async def test_group_routing():
     assert tagged.replies and "на связи" in tagged.replies[0], "На голое @упоминание должен прийти ответ"
     assert "помоги с Deadlock" in calls[0][-1]["content"], "Пустое сообщение после удаления @ должно получить fallback-запрос"
 
+
+async def test_activity_message_has_one_subject():
+    sent = []
+    bot.get_setting = lambda key: "-100123" if key == "group_chat_id" else None
+    bot._read_json_setting = lambda key: {}
+    bot.current_activity_snapshot = lambda: {
+        "game": "Deadlock", "game_source": "Steam", "discord_online": True,
+        "voice_channel": None, "self_stream": False,
+        "signature": '{"game":"Deadlock","discord":true}',
+    }
+    bot._save_json_setting = lambda *args: None
+    class Sender:
+        async def send_message(self, **kwargs): sent.append(kwargs["text"])
+    await bot.notify_activity_state(SimpleNamespace(bot=Sender()), source_event="smoke")
+    assert len(sent) == 1
+    assert sent[0].count("ПЕТЕК") == 1, sent[0]
+    assert "ПЕТЕК сейчас играет в Deadlock" in sent[0], sent[0]
+
 asyncio.run(test_group_routing())
-print("OK: mention routing, entity mention, no-mention silence, bare mention response, Steam IDs, active-match payload parsing")
+asyncio.run(test_activity_message_has_one_subject())
+print("OK: mention routing, entity mention, no-mention silence, bare mention response, Steam IDs, active-match payload parsing, one-subject activity notification")
