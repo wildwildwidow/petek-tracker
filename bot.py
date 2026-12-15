@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.19"
+BOT_VERSION = "6.20"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -244,6 +244,25 @@ def find_group_sticker(emoji):
             (emoji,),
         ).fetchone()
     return row[0] if row else None
+
+
+async def cleanup_new_member_notice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Delete Telegram's join-service message; never touch human conversation or stored data."""
+    message = update.effective_message
+    chat = update.effective_chat
+    if message is None or chat is None or chat.type not in ("group", "supergroup"):
+        return
+    if not getattr(message, "new_chat_members", None):
+        return
+    try:
+        await context.bot.delete_message(chat_id=chat.id, message_id=message.message_id)
+        log.info("Удалено системное сообщение о входе нового участника: chat=%s message=%s", chat.id, message.message_id)
+    except BadRequest as exc:
+        # Most commonly the bot lacks administrator/delete-messages rights, or the service
+        # message is already gone. This is non-fatal and does not affect match storage.
+        log.info("Не удалось удалить системное сообщение о новом участнике (проверь права бота): %s", str(exc)[:180])
+    except Exception:
+        log.exception("Ошибка очистки системного сообщения о новом участнике")
 
 
 async def capture_group_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4016,6 +4035,8 @@ def main():
     app.add_handler(CommandHandler("radar", cmd_radar))
     app.add_handler(CommandHandler("discord", cmd_discord))
     app.add_handler(CommandHandler("health", cmd_health))
+    # Remove only Telegram's new-member service notice. Human messages and match data are untouched.
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, cleanup_new_member_notice))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))

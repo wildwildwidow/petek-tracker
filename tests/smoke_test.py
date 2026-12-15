@@ -33,7 +33,7 @@ ext.CallbackQueryHandler = _Dummy
 ext.CommandHandler = _Dummy
 ext.ContextTypes = SimpleNamespace(DEFAULT_TYPE=object)
 ext.MessageHandler = _Dummy
-ext.filters = SimpleNamespace(Sticker=SimpleNamespace(ALL=object()), PHOTO=object(), Document=SimpleNamespace(IMAGE=object()), TEXT=object(), COMMAND=object())
+ext.filters = SimpleNamespace(Sticker=SimpleNamespace(ALL=object()), PHOTO=object(), Document=SimpleNamespace(IMAGE=object()), StatusUpdate=SimpleNamespace(NEW_CHAT_MEMBERS=object()), TEXT=object(), COMMAND=object())
 sys.modules.update({"telegram": tg, "telegram.error": err, "telegram.ext": ext})
 
 spec = importlib.util.spec_from_file_location("petek_bot_smoke", ROOT / "bot.py")
@@ -62,6 +62,22 @@ class FakeBot:
 assert bot.message_mentions_bot(SimpleNamespace(text="@PetekTrackerBot", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert bot.message_mentions_bot(SimpleNamespace(text="Эй, @petektrackerbot!", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert not bot.message_mentions_bot(SimpleNamespace(text="привет всем", caption=None, entities=[], caption_entities=[]), FakeBot())
+
+# Join-notice cleanup only deletes Telegram service messages, not user messages.
+class _DeleteBot:
+    def __init__(self): self.deleted = []
+    async def delete_message(self, **kwargs): self.deleted.append(kwargs)
+async def _test_join_notice_cleanup():
+    fake_bot = _DeleteBot()
+    context = SimpleNamespace(bot=fake_bot)
+    group = SimpleNamespace(id=-100123, type="supergroup")
+    join_message = SimpleNamespace(message_id=55, new_chat_members=[SimpleNamespace(id=7)])
+    await bot.cleanup_new_member_notice(SimpleNamespace(effective_message=join_message, effective_chat=group), context)
+    assert fake_bot.deleted == [{"chat_id": -100123, "message_id": 55}]
+    ordinary_message = SimpleNamespace(message_id=56, new_chat_members=[])
+    await bot.cleanup_new_member_notice(SimpleNamespace(effective_message=ordinary_message, effective_chat=group), context)
+    assert len(fake_bot.deleted) == 1
+asyncio.run(_test_join_notice_cleanup())
 assert bot.is_simplification_request("окей, а можешь понятнее писать") is True
 assert bot.is_simplification_request("объясни человеческим языком") is True
 assert bot.is_simplification_request("какой герой лучше на линии?") is False
@@ -95,6 +111,7 @@ defined_commands = {node.name[4:] for node in module_ast.body
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("cmd_")}
 registered_commands = set(re.findall(r'CommandHandler\("([^"]+)"', source))
 assert defined_commands == registered_commands, (defined_commands - registered_commands, registered_commands - defined_commands)
+assert "filters.StatusUpdate.NEW_CHAT_MEMBERS, cleanup_new_member_notice" in source
 for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "last", "review", "poke", "roast", "radar", "discord", "health"):
     assert f'CommandHandler("{command}"' in source, f"Command not registered: /{command}"
 help_source = source[source.index("async def cmd_help"):source.index("async def cmd_setgroup")]
