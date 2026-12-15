@@ -1,6 +1,7 @@
 """Dependency-light smoke tests for Petek Tracker core routing and ID parsing."""
 import asyncio
 import json
+import os
 import sqlite3
 import importlib.util
 import sys
@@ -71,6 +72,9 @@ assert bot.steam_id_matches("76561199100227415")
 assert not bot.steam_id_matches("123")
 assert bot.player_is_petek({"account_id": 1139961687})
 assert bot.active_matches_from_payload({"matches": [{"match_id": 1}]}) == [{"match_id": 1}]
+assert bot.recently_fetched_has_petek({"players": [{"account_id": 1139961687}]}) is True
+assert bot.recently_fetched_has_petek({"account_ids": [1139961687]}) is True
+assert bot.recently_fetched_has_petek({"players": [{"account_id": 123456}]}) is False
 # Ingest signals wake a quota wait early, without bypassing the API quota.
 async def _test_ingest_wakeup():
     bot.RECENT_MATCH_EVENT.clear()
@@ -117,6 +121,8 @@ with tempfile.TemporaryDirectory() as tmp:
     bot.mark_match_notified(987654321)
     assert bot.pending_notifications() == []
     assert bot.fetch_recent_matches(1)[0][0] == 987654321
+    digest = bot.build_daily_match_digest(bot.datetime.fromtimestamp(1700000000, bot.LOCAL_TZ).date())
+    assert digest is not None and "Итоги Deadlock" in digest
     # The AI must calculate average match duration from stored real match rows.
     duration_answer = bot.answer_data_question("@PetekTrackerBot сколько в среднем идут игры?")
     assert "30 мин." in duration_answer and "1 завершённым матчам" in duration_answer
@@ -629,3 +635,22 @@ assert 'chat.type in ("group", "supergroup")' in source
 assert "PETEK_EXTENDED_ACTIVITY_CONSENT" not in source
 assert 'CommandHandler("music"' not in source
 
+
+# Public match-history reads do not need a paid API key; Ingest wakeups use a
+# conservative two-minute floor rather than the old self-imposed seven minutes.
+old_key = bot.DEADLOCK_API_KEY
+old_setting = bot.get_setting
+old_env = os.environ.get("HISTORY_MIN_INTERVAL_SECONDS")
+try:
+    bot.DEADLOCK_API_KEY = ""
+    os.environ["HISTORY_MIN_INTERVAL_SECONDS"] = "120"
+    bot.get_setting = lambda key: "1000" if key == "last_history_request_at" else None
+    assert bot.history_request_wait_seconds(1060) == 60
+    assert bot.history_request_wait_seconds(1120) == 0
+finally:
+    bot.DEADLOCK_API_KEY = old_key
+    bot.get_setting = old_setting
+    if old_env is None:
+        os.environ.pop("HISTORY_MIN_INTERVAL_SECONDS", None)
+    else:
+        os.environ["HISTORY_MIN_INTERVAL_SECONDS"] = old_env

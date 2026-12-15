@@ -27,6 +27,7 @@ LIVE_POLL_SECONDS=15
 ACTIVE_FALLBACK_POLL_SECONDS=45
 RECENT_FETCH_POLL_SECONDS=12
 POLL_SECONDS=420
+HISTORY_MIN_INTERVAL_SECONDS=120
 STEAM_POLL_SECONDS=45
 ROAST_MIN_INTERVAL_MINUTES=75
 ROAST_MAX_INTERVAL_MINUTES=110
@@ -41,3 +42,6 @@ LIVE_ROAST_INTERVAL_MINUTES=90
 - Музыкальная активность Discord не читается и не сохраняется.
 - Переменная PETEK_EXTENDED_ACTIVITY_CONSENT больше не используется и не нужна.
 - Недавние игры Steam и наблюдаемые игровые сессии используются только для игровой статистики.
+
+# Необязательный ключ Deadlock API. Без него бот использует публичную очередь.
+# DEADLOCK_API_KEY=

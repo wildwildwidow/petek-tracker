@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.17"
+BOT_VERSION = "6.19"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -1826,7 +1826,7 @@ async def watch_live_match(app, client, match, announce=False):
     event_name = "message"
     data_lines = []
 
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/6.13"}, timeout=timeout) as stream_client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/6.19"}, timeout=timeout) as stream_client:
         async with stream_client.stream("GET", LIVE_QUERY_URL, params=params, headers=headers) as response:
             if response.status_code in (400, 404, 409, 429, 503, 504):
                 status = response.status_code
@@ -1916,6 +1916,20 @@ async def watch_live_match(app, client, match, announce=False):
                     event_name = "message"
 
 
+def recently_fetched_has_petek(match):
+    """Recognize Petek in recently-fetched rows across player/account-id payload shapes."""
+    if not isinstance(match, dict):
+        return False
+    players = match.get("players") or []
+    if isinstance(players, list) and any(player_is_petek(player) for player in players):
+        return True
+    for key in ("account_ids", "player_account_ids", "steam_ids", "steam_id64s"):
+        values = match.get(key)
+        if isinstance(values, list) and any(steam_id_matches(value) for value in values):
+            return True
+    return False
+
+
 async def recently_fetched_loop(app: Application):
     """Watch the Deadlock API ingest index and wake the match-history sync quickly.
 
@@ -1923,7 +1937,7 @@ async def recently_fetched_loop(app: Application):
     an ingestion signal, NOT a live-match feed; it can surface a match only after
     API processing and must not be used to claim that the player is still in-game.
     """
-    headers = {"User-Agent": "PetekTracker/6.13"}
+    headers = {"User-Agent": "PetekTracker/6.19"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=15) as client:
@@ -1944,8 +1958,7 @@ async def recently_fetched_loop(app: Application):
                 for item in payload:
                     if not isinstance(item, dict) or not item.get("match_id"):
                         continue
-                    players = item.get("players") or []
-                    if any(player_is_petek(p) for p in players):
+                    if recently_fetched_has_petek(item):
                         petek_matches.append(item)
                 if petek_matches:
                     petek_matches.sort(key=lambda x: int(x.get("start_time") or 0), reverse=True)
@@ -1992,9 +2005,59 @@ async def recently_fetched_loop(app: Application):
             await asyncio.sleep(RECENT_FETCH_POLL_SECONDS)
 
 
+def build_daily_match_digest(day=None):
+    """Build a factual Deadlock recap from the saved matches for a local calendar day."""
+    day = day or datetime.now(LOCAL_TZ).date()
+    rows = fetch_matches_for_day(day)
+    if not rows:
+        return None
+    wins = sum(1 for row in rows if int(row[2] or 0) == 1)
+    losses = sum(1 for row in rows if int(row[2] or 0) == 2)
+    kills = sum(int(row[3] or 0) for row in rows)
+    deaths = sum(int(row[4] or 0) for row in rows)
+    assists = sum(int(row[5] or 0) for row in rows)
+    minutes = sum(max(0, int(row[7] or 0)) for row in rows) // 60
+    avg_k = sum(int(row[3] or 0) for row in rows) / len(rows)
+    avg_d = sum(int(row[4] or 0) for row in rows) / len(rows)
+    avg_a = sum(int(row[5] or 0) for row in rows) / len(rows)
+    if wins > losses:
+        comment = "День закончился с перевесом в победы. Не расслабляйся — завтра соперники не будут ждать."
+    elif losses > wins:
+        comment = "Сегодняшний счёт не радует. Разбери ошибки и возвращайся за реваншем."
+    else:
+        comment = "День получился ровным. Пара точных решений может перевести баланс в твою пользу."
+    return (
+        f"🌙 <b>Итоги Deadlock за {day.strftime('%d.%m')}</b>\n\n"
+        f"Матчей: <b>{len(rows)}</b> · 🏆 Побед: <b>{wins}</b> · 💀 Поражений: <b>{losses}</b>\n"
+        f"Средний K/D/A: <b>{avg_k:.1f} / {avg_d:.1f} / {avg_a:.1f}</b>\n"
+        f"За день в матчах: примерно <b>{minutes} мин.</b>\n"
+        f"Суммарный K/D/A: <b>{kills} / {deaths} / {assists}</b>\n\n"
+        f"💬 {html.escape(comment)}"
+    )
+
+
+async def daily_digest_loop(app: Application):
+    """Send no more than one daily Deadlock recap after 23:55 in configured timezone."""
+    while True:
+        try:
+            chat_id = get_setting("group_chat_id")
+            now = datetime.now(LOCAL_TZ)
+            day_key = now.date().isoformat()
+            if chat_id and now.hour == 23 and now.minute >= 55 and get_setting("daily_digest_date") != day_key:
+                digest = build_daily_match_digest(now.date())
+                if digest:
+                    await send_html_message(app.bot, int(chat_id), digest)
+                set_setting("daily_digest_date", day_key)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Не удалось подготовить ежедневную сводку Deadlock")
+        await asyncio.sleep(45)
+
+
 async def live_match_loop(app: Application):
     """Discover the target in active matches, then keep one SSE stream per match."""
-    headers = {"User-Agent": "PetekTracker/6.13"}
+    headers = {"User-Agent": "PetekTracker/6.19"}
     if DEADLOCK_API_KEY:
         headers["X-API-KEY"] = DEADLOCK_API_KEY
     async with httpx.AsyncClient(headers=headers, timeout=25) as client:
@@ -2113,6 +2176,7 @@ async def flush_pending_notifications(bot, client, chat_id):
     except Exception:
         log.exception("Не удалось дополнить уведомления расширенной статистикой")
     sent = 0
+    sent_rows = []
     for row in pending:
         (match_id, start_time, outcome, kills, deaths, assists, hero_id, duration,
          net_worth, last_hits, denies, hero_level, advanced_stats_json) = row
@@ -2135,16 +2199,47 @@ async def flush_pending_notifications(bot, client, chat_id):
             await send_match(bot, int(chat_id), payload)
             mark_match_notified(match_id)
             sent += 1
+            sent_rows.append(row)
         except Exception:
             log.exception("Не удалось отправить уведомление о матче %s; повторим позже", match_id)
             break
+    if len(sent_rows) >= 2:
+        ordered = sorted(sent_rows, key=lambda row: int(row[1] or 0))
+        if int(ordered[-1][1] or 0) - int(ordered[0][1] or 0) <= 6 * 3600:
+            wins = sum(1 for row in sent_rows if int(row[2] or 0) == 1)
+            losses = sum(1 for row in sent_rows if int(row[2] or 0) == 2)
+            total_k = sum(int(row[3] or 0) for row in sent_rows)
+            total_d = sum(int(row[4] or 0) for row in sent_rows)
+            total_a = sum(int(row[5] or 0) for row in sent_rows)
+            minutes = sum(max(0, int(row[7] or 0)) for row in sent_rows) // 60
+            if wins > losses:
+                comment = "Хорошая серия. Главное — не решить, что теперь можно играть на автопилоте."
+            elif losses > wins:
+                comment = "Соперники сегодня получили слишком много приглашений на базу. Завтра реванш."
+            else:
+                comment = "Ровная серия: без триумфа и без катастрофы. Есть над чем поработать."
+            recap = (
+                "🎮 <b>Итоги игровой сессии ПЕТЕК</b>\n\n"
+                f"Матчей: <b>{len(sent_rows)}</b> · 🏆 Побед: <b>{wins}</b> · 💀 Поражений: <b>{losses}</b>\n"
+                f"K/D/A суммарно: <b>{total_k} / {total_d} / {total_a}</b>\n"
+                f"В игре: примерно <b>{minutes} мин.</b>\n\n"
+                f"💬 {html.escape(comment)}"
+            )
+            try:
+                await send_html_message(bot, int(chat_id), recap)
+            except Exception:
+                log.exception("Не удалось отправить сводку игровой сессии")
     return sent
 
 
 def history_request_wait_seconds(now_ts=None):
-    """Respect the public match-history quota when no Deadlock API key is configured."""
+    """Throttle history reads conservatively; never use force_refetch (Steam quota)."""
     now_ts = int(now_ts or datetime.now(timezone.utc).timestamp())
-    minimum_interval = 60 if DEADLOCK_API_KEY else 420
+    # The public endpoint's ordinary ClickHouse reads are not subject to the
+    # strict Steam force_refetch quota. Ingest wake-ups can therefore trigger
+    # a normal cached/history read sooner than the old self-imposed 7-minute
+    # delay. Keep a 2-minute floor to avoid needless repeated database reads.
+    minimum_interval = max(60, int(os.getenv("HISTORY_MIN_INTERVAL_SECONDS", "120")))
     last_request = int(get_setting("last_history_request_at") or 0)
     if not last_request:
         return 0
@@ -2165,7 +2260,7 @@ async def wait_for_history_window(deferred_seconds):
 
 async def poll_loop(app: Application):
     initialized = get_setting("initialized") == "1"
-    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/6.13"}) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": "PetekTracker/6.19"}) as client:
         while True:
             wait_seconds = POLL_SECONDS
             # Ingest can wake this loop, but it must not bypass upstream match-history quotas.
@@ -3514,7 +3609,7 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
     try:
-        headers = {"User-Agent": "PetekTracker/6.13"}
+        headers = {"User-Agent": "PetekTracker/6.19"}
         async with httpx.AsyncClient(headers=headers, timeout=30) as client:
             enriched = await refresh_recent_match_metadata(client, [row[0] for row in rows])
         if enriched:
@@ -3684,7 +3779,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка обновления истории: {(get_setting('last_history_sync_error') or 'нет')[:180]}\n"
         f"Discord: {discord_state}\n"
         f"Steam: {steam_state}; проверка каждые {STEAM_POLL_SECONDS} сек.; ошибка {(get_setting('steam_presence_error') or 'нет')[:100]}\n"
-        f"Ключ Deadlock API для live-потока: {'добавлен' if DEADLOCK_API_KEY else 'не добавлен (ограничены переподключения)'}\n"
+        f"Ключ Deadlock API: {'подключён (приоритетная доля очереди)' if DEADLOCK_API_KEY else 'не требуется; используется общедоступная очередь'}\n"
         f"Самостоятельные подколы: раз в {ROAST_MIN_INTERVAL_MINUTES}–{ROAST_MAX_INTERVAL_MINUTES} мин.; во время подтверждённой катки — только по важным игровым событиям.\n"
         f"Напоминание вернуться в игру: после {INACTIVITY_NUDGE_HOURS} часов без подтверждённых матчей.\n\n"
         "Важно: запуск Deadlock и найденная катка — разные состояния. Если матч не найден, это не означает, что игрок не играет."
@@ -3867,6 +3962,7 @@ async def post_init(app: Application):
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
+    app.bot_data["daily_digest_task"] = asyncio.create_task(daily_digest_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
     app.bot_data["roast_task"] = asyncio.create_task(spontaneous_roast_loop(app))
     if STEAM_API_KEY:
@@ -3876,7 +3972,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "live_task", "recent_index_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
+    for name in ("poll_task", "live_task", "recent_index_task", "daily_digest_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
             task.cancel()
