@@ -1,4 +1,4 @@
-PETEK TRACKER 6.22 PREMIUM — ПЕРЕМЕННЫЕ RAILWAY (полный список)
+PETEK TRACKER 6.24 PREMIUM — ПЕРЕМЕННЫЕ RAILWAY (полный список)
 
 Не удаляйте уже существующие переменные. Не отправляйте токены в чат и не добавляйте их в GitHub.
 
@@ -29,8 +29,8 @@ RECENT_FETCH_POLL_SECONDS=12
 POLL_SECONDS=420
 HISTORY_MIN_INTERVAL_SECONDS=120
 STEAM_POLL_SECONDS=45
-ROAST_MIN_INTERVAL_MINUTES=75
-ROAST_MAX_INTERVAL_MINUTES=110
+ROAST_MIN_INTERVAL_MINUTES=240
+ROAST_MAX_INTERVAL_MINUTES=360
 LIVE_ROAST_INTERVAL_MINUTES=90
 
 Не ставьте опрос активных матчей ниже 15 секунд без необходимости. Длительный SSE-поток эффективнее частых повторных запросов. Без DEADLOCK_API_KEY повторные открытия live-stream ограничены и выполняются реже, чтобы учитывать upstream spectate quota.
@@ -107,3 +107,14 @@ DISCORD DEVELOPER PORTAL (не переменная):
 - PRESENCE INTENT — включить.
 - SERVER MEMBERS INTENT — включить для discord.py member cache и on_presence_update.
 Без этих privileged intents нельзя гарантировать получение полного Presence.
+
+
+6.24: РЕДКИЕ ПОДКОЛЫ
+ROAST_MIN_INTERVAL_MINUTES=240
+ROAST_MAX_INTERVAL_MINUTES=360
+
+DEADCHAPS BASIC (лимиты владельца): 2 000 запросов за 24 часа и 30 запросов
+за 60 секунд. В проект добавлен независимый SQLite quota guard: плановый
+предел 1 500/24ч и 20/60с, critical резерв до жёстких лимитов. Guard пока
+не подключён к HTTP-клиенту: сначала требуется официальный OpenAPI/Swagger
+контракт DeadChaps. DEADCHAPS_API_KEY не менять и не передавать в чат.

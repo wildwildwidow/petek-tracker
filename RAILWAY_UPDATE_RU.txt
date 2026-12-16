@@ -1,64 +1,54 @@
-PETEK TRACKER 6.23 PREMIUM — ИНСТРУКЦИЯ ОБНОВЛЕНИЯ
+PETEK TRACKER 6.25 ULTIMATE — ОБНОВЛЕНИЕ RAILWAY
 ================================================
 
-ВАЖНО
------
-Не удаляйте существующий Railway Volume и SQLite-файл. Не меняйте DATABASE_PATH.
-Не создавайте новый пустой production database. Сохраните предыдущий deployment
-6.21 и сделайте snapshot/backup Volume, если Railway это позволяет.
-
-ПОРЯДОК ОБНОВЛЕНИЯ
-------------------
-1. Сохраните текущий Git commit/deployment 6.22.
-2. Сохраните текущие Railway Variables. Все существующие API-ключи/ID остаются
-   прежними; повторно генерировать и вводить их не нужно.
-3. Загрузите содержимое Petek_Tracker_6_23_Premium.zip в тот же GitHub-репозиторий,
-   из которого Railway собирает production-сервис.
-4. Проверьте, что Railway использует прежний Volume и прежний DATABASE_PATH.
-5. Не удаляйте и не переименовывайте BOT_TOKEN, DEADLOCK_ACCOUNT_ID, GROQ_API_KEY,
-   GROQ_MODEL, DISCORD_BOT_TOKEN, DISCORD_USER_ID, DISCORD_GUILD_ID, STEAM_ID64,
-   STEAM_API_KEY, DEADLOCK_API_KEY, REPORTS_ENABLED, REPORT_TIMEZONE, REPORT_SLOTS.
-6. Новые необязательные параметры:
-   HERO_CACHE_REFRESH_SECONDS=21600
-   GAME_KNOWLEDGE_REFRESH_SECONDS=21600
-   Их можно добавить, но без них используются значения по умолчанию.
-7. Deploy. При старте 6.23 проверит старую схему, сделает SQLite backup и
-   аддитивно создаст новые таблицы game_knowledge и presence_events.
-8. В Railway Logs проверьте schema_version=5, запуск reports-loop, game knowledge
-   loop, Telegram get_me, Discord supervisor и Steam presence (если включены).
-9. В Telegram проверьте /health, /reports, /reportnow, /panel, /matches.
-10. Убедитесь, что /reportnow отправил отчёт в подключённую группу.
-
-DISCORD — ОБЯЗАТЕЛЬНАЯ ПРОВЕРКА
-------------------------------
-В Discord Developer Portal включите Privileged Gateway Intents:
-- PRESENCE INTENT
-- SERVER MEMBERS INTENT
-
-discord.py 6.23 использует on_presence_update и member cache. Бот должен быть
-на нужном сервере; при заданном DISCORD_GUILD_ID он должен совпадать с сервером.
-Это не новый API-ключ, но без этих разрешений Discord не отдаёт полную Presence.
-
-ЧТО ПРОВЕРИТЬ В LOGS
---------------------
-- Успешная загрузка списка героев и категорий Deadlock assets.
-- Если один assets endpoint временно упал, старый кэш категории сохраняется.
-- Discord connected; не должно быть сообщения о ложном offline при disconnect.
-- Отчёты 17:00 / 21:00 / 23:59 используют Europe/Moscow.
-- Ошибки Telegram видны в /reports и очереди повторов.
-
-БЕЗОПАСНОСТЬ
+ПЕРЕД DEPLOY
 ------------
-Не отправляйте токены в чат и не добавляйте .env в Git. Файл .env.example содержит
-только имена переменных и пустые значения. Производственные ключи остаются в
-Railway Variables.
+1. Создайте snapshot/backup Railway Volume.
+2. Сохраните текущий deployment/commit для отката.
+3. Обновите существующий GitHub-репозиторий содержимым архива.
+4. Оставьте прежний Railway Volume и прежний DATABASE_PATH.
+5. Не удаляйте и не переименовывайте действующие ключи/переменные.
 
+ПЕРЕМЕННЫЕ: ИЗМЕНИТЬ/ДОБАВИТЬ
+-----------------------------
+Рекомендуемые значения для оперативности и стабильности:
 
-ОГРАНИЧЕНИЕ DEADCHAPS 6.23
--------------------------
-Владелец сообщил, что DEADCHAPS_API_KEY уже добавлен в Railway. Эта сборка не
-использует его: официальная документация https://www.deadchaps.gg/api/ не была
-доступна для проверки, поэтому Base URL/auth/endpoints не угадывались. Не удаляйте
-и не переименовывайте DEADCHAPS_API_KEY. После получения OpenAPI/Swagger документа
-можно добавить клиент отдельным безопасным обновлением. Старый DEADLOCK_API_KEY
-и существующие API-переменные остаются без изменений.
+POLL_SECONDS=180
+HISTORY_MIN_INTERVAL_SECONDS=60
+RECENT_FETCH_POLL_SECONDS=12
+LIVE_POLL_SECONDS=15
+ACTIVE_FALLBACK_POLL_SECONDS=45
+STEAM_POLL_SECONDS=45
+AI_REPLY_COOLDOWN=2
+AI_MAX_REPLY_TOKENS=1800
+TIMEZONE=Europe/Moscow
+REPORT_TIMEZONE=Europe/Moscow
+REPORT_SLOTS=17:00,21:00,23:59
+
+Существующие значения LIVE_QUERY_TABLE, ACTIVE_CHECK_MAX_AGE,
+AI_MAX_REPLY_TOKENS, BOT_TOKEN, DATABASE_PATH, GROQ_API_KEY, GROQ_MODEL,
+DEADCHAPS_API_KEY, DISCORD_BOT_TOKEN, DISCORD_USER_ID, STEAM_API_KEY,
+STEAM_ID64 и остальные не переименовывать. Значения секретов не копировать
+в GitHub, .env.example, логи или сообщения.
+
+DEADCHAPS
+---------
+Лимит владельца: 2 000 запросов за 24 часа и 30 за 60 секунд. В 6.25 ключ
+сохранён, но HTTP-клиент DeadChaps не реализован без подтверждённого API
+контракта. Не считать эти лимиты активно контролируемыми этой сборкой.
+Для завершения интеграции нужен официальный OpenAPI/Swagger или точный
+текст документации от владельца API. Не отправляйте API key в чат.
+
+ПОСЛЕ DEPLOY
+------------
+1. Проверьте /start, /matches, /status, /ai, /report.
+2. В группе проверьте @упоминание и reply на сообщение бота.
+3. Проверьте, что обычные сообщения группы не вызывают ответ.
+4. Убедитесь, что сохранились история матчей, настройки и report queue.
+5. Проверьте отчёты 17:00, 21:00 и 23:59 по Москве.
+6. Сверьте Railway logs на ошибки API/Telegram/Discord.
+
+ОТКАТ
+-----
+Верните предыдущий commit/deployment, сохранив тот же Railway Volume. Не
+заменяйте текущую базу пустой копией и не удаляйте SQLite.

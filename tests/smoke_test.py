@@ -71,6 +71,9 @@ class FakeBot:
 assert bot.message_mentions_bot(SimpleNamespace(text="@PetekTrackerBot", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert bot.message_mentions_bot(SimpleNamespace(text="Эй, @petektrackerbot!", caption=None, entities=[], caption_entities=[]), FakeBot())
 assert not bot.message_mentions_bot(SimpleNamespace(text="привет всем", caption=None, entities=[], caption_entities=[]), FakeBot())
+assert bot.message_replies_to_bot(SimpleNamespace(reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=999))), FakeBot())
+assert not bot.message_replies_to_bot(SimpleNamespace(reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=123))), FakeBot())
+assert bot.message_is_directed_to_bot(SimpleNamespace(text="ответ", caption=None, entities=[], caption_entities=[], reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=999))), FakeBot())
 
 # Join-notice cleanup only deletes Telegram service messages, not user messages.
 class _DeleteBot:
@@ -92,6 +95,9 @@ assert bot.is_simplification_request("объясни человеческим я
 assert bot.is_simplification_request("какой герой лучше на линии?") is False
 entity_message = SimpleNamespace(text="позови бота", caption=None, entities=[SimpleNamespace(type="text_mention", user=SimpleNamespace(id=999))], caption_entities=[])
 assert bot.message_mentions_bot(entity_message, FakeBot())
+assert bot.HISTORY_MIN_INTERVAL_SECONDS >= 30
+assert bot.AI_REPLY_COOLDOWN >= 0
+assert bot.POLL_SECONDS >= 60
 assert bot.steam_id_matches("1139961687")
 assert bot.steam_id_matches("76561199100227415")
 assert not bot.steam_id_matches("123")
@@ -124,8 +130,11 @@ assert "filters.StatusUpdate.NEW_CHAT_MEMBERS, cleanup_new_member_notice" in sou
 for command in ("panel", "help", "setgroup", "ai", "forgetai", "matches", "stats", "career", "weekly", "wr", "activity", "last", "review", "poke", "roast", "radar", "discord", "health"):
     assert f'CommandHandler("{command}"' in source, f"Command not registered: /{command}"
 help_source = source[source.index("async def cmd_help"):source.index("async def cmd_setgroup")]
-for command in ("start", "help", "panel", "matches", "last", "review", "stats", "career", "weekly", "wr", "activity", "radar", "discord", "health", "setgroup", "poke", "roast", "ai", "forgetai"):
-    assert f"/{command}" in help_source, f"Help text omits /{command}"
+for command in ("start", "matches", "status", "ai", "report", "setgroup"):
+    assert f"/{command}" in help_source, f"Help text omits public command /{command}"
+assert "старые команды сохранены" in help_source.lower()
+for alias in ("last", "review", "stats", "career", "weekly", "wr", "activity", "radar", "discord", "health", "reports", "reportnow", "forgetai"):
+    assert f'CommandHandler("{alias}"' in source, f"Legacy alias missing: /{alias}"
 
 # Exercise SQLite initialization, insert, pending notification, and notification marking.
 import tempfile
@@ -147,6 +156,10 @@ with tempfile.TemporaryDirectory() as tmp:
     bot.mark_match_notified(987654321)
     assert bot.pending_notifications() == []
     assert bot.fetch_recent_matches(1)[0][0] == 987654321
+    assert bot.save_ai_knowledge(12345, "ПЕТЕК предпочитает короткие сводки без технической воды.") is True
+    assert bot.save_ai_knowledge(12345, "ПЕТЕК предпочитает короткие сводки без технической воды.") is False
+    assert bot.get_ai_knowledge(12345)[0][1].startswith("ПЕТЕК предпочитает")
+    assert bot.get_ai_knowledge(54321) == []
     digest = bot.build_daily_match_digest(bot.datetime.fromtimestamp(1700000000, bot.LOCAL_TZ).date())
     assert digest is not None and "Итоги Deadlock" in digest
     # The AI must calculate average match duration from stored real match rows.
@@ -297,17 +310,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert bot.format_weekly_report(bot.date(2026, 12, 14), 2, 3, 5, 40, (5, 6, 7)).count("ПЕТЕК") == 1
 
 def test_history_request_quota_guard():
-    old_key, old_get = bot.DEADLOCK_API_KEY, bot.get_setting
+    old_key, old_get, old_interval = bot.DEADLOCK_API_KEY, bot.get_setting, bot.HISTORY_MIN_INTERVAL_SECONDS
     try:
         bot.get_setting = lambda key: "1000" if key == "last_history_request_at" else None
+        bot.HISTORY_MIN_INTERVAL_SECONDS = 60
+        # Same safe gap whether the optional legacy Deadlock key is present or not.
         bot.DEADLOCK_API_KEY = ""
-        assert bot.history_request_wait_seconds(1120) == 300
-        assert bot.history_request_wait_seconds(1420) == 0
+        assert bot.history_request_wait_seconds(1030) == 30
+        assert bot.history_request_wait_seconds(1060) == 0
         bot.DEADLOCK_API_KEY = "api-key"
         assert bot.history_request_wait_seconds(1030) == 30
         assert bot.history_request_wait_seconds(1060) == 0
     finally:
-        bot.DEADLOCK_API_KEY, bot.get_setting = old_key, old_get
+        bot.DEADLOCK_API_KEY, bot.get_setting, bot.HISTORY_MIN_INTERVAL_SECONDS = old_key, old_get, old_interval
 
 
 def test_activity_source_precedence_and_offline_confirmation():
@@ -473,7 +488,7 @@ async def test_panel_transitions():
             assert saved.get("panel_message_id_123") == "456"
             assert "ИИ-чат" not in captured["media"].caption
             if action == "home": assert "HOME VIEW" in captured["media"].caption
-            elif action == "help": assert "/review" in captured["media"].caption
+            elif action == "help": assert "/matches" in captured["media"].caption and "/status" in captured["media"].caption
             else: assert f"VIEW {action}" in captured["media"].caption
     finally:
         bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text = old_keyboard, old_media, old_set, old_home
@@ -484,6 +499,7 @@ async def test_group_routing():
     bot.GROQ_API_KEY = "smoke-test-key"
     bot.get_setting = lambda key: "-100123" if key == "group_chat_id" else None
     bot.get_ai_history = lambda chat_id: []
+    bot.get_ai_knowledge = lambda chat_id: []
     bot.petek_data_context = lambda: "тестовый контекст"
     saved = []
     bot.save_ai_message = lambda *args: saved.append(args)
@@ -508,6 +524,16 @@ async def test_group_routing():
     assert len(calls) == 1, "Одного @упоминания достаточно для вызова ИИ"
     assert tagged.replies and "на связи" in tagged.replies[0], "На голое @упоминание должен прийти ответ"
     assert "любой вопрос" in calls[0][-1]["content"], "Пустое упоминание должно получить нейтральное приглашение к любому вопросу"
+
+    reply = FakeMessage("а поясни подробнее", chat, user)
+    reply.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=999))
+    await bot.ai_group_reply(SimpleNamespace(effective_message=reply, effective_user=user, effective_chat=chat), context)
+    assert len(calls) == 2 and reply.replies, "Прямой ответ на сообщение бота должен запускать ИИ"
+
+    other_reply = FakeMessage("ответ другому участнику", chat, user)
+    other_reply.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=123))
+    await bot.ai_group_reply(SimpleNamespace(effective_message=other_reply, effective_user=user, effective_chat=chat), context)
+    assert len(calls) == 2 and not other_reply.replies, "Ответ на сообщение другого участника не должен запускать ИИ"
 
 
 async def test_ai_no_response_fallback():
@@ -666,20 +692,17 @@ assert 'CommandHandler("music"' not in source
 # conservative two-minute floor rather than the old self-imposed seven minutes.
 old_key = bot.DEADLOCK_API_KEY
 old_setting = bot.get_setting
-old_env = os.environ.get("HISTORY_MIN_INTERVAL_SECONDS")
+old_interval = bot.HISTORY_MIN_INTERVAL_SECONDS
 try:
     bot.DEADLOCK_API_KEY = ""
-    os.environ["HISTORY_MIN_INTERVAL_SECONDS"] = "120"
+    bot.HISTORY_MIN_INTERVAL_SECONDS = 120
     bot.get_setting = lambda key: "1000" if key == "last_history_request_at" else None
     assert bot.history_request_wait_seconds(1060) == 60
     assert bot.history_request_wait_seconds(1120) == 0
 finally:
     bot.DEADLOCK_API_KEY = old_key
     bot.get_setting = old_setting
-    if old_env is None:
-        os.environ.pop("HISTORY_MIN_INTERVAL_SECONDS", None)
-    else:
-        os.environ["HISTORY_MIN_INTERVAL_SECONDS"] = old_env
+    bot.HISTORY_MIN_INTERVAL_SECONDS = old_interval
 
 
 def test_match_history_rows_use_end_time_for_display_and_period_filter(tmp_path, monkeypatch):
@@ -706,9 +729,10 @@ def test_match_history_rows_use_end_time_for_display_and_period_filter(tmp_path,
     assert total == 1 and len(rows) == 1
     rendered, _, _ = bot.panel_matches_view(period="day")
     end_dt = datetime.fromtimestamp(start + duration, bot.LOCAL_TZ)
-    assert end_dt.strftime("%H:%M") in rendered
-    assert "Сегодня" in rendered
-    assert "Abrams" in rendered and "Победа" in rendered
-    assert "987654321" not in rendered
-    assert "9/2/4" not in rendered
-    assert "30 мин" not in rendered
+    label = bot.panel_match_button_label(rows[0])
+    assert end_dt.strftime("%H:%M") in label
+    assert "Сегодня" in label
+    assert "Abrams" in label and "Победа" in label
+    assert "KDA 9/2/4" in label
+    assert "987654321" not in label
+    assert "30 мин" not in label

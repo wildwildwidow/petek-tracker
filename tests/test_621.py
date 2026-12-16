@@ -355,15 +355,15 @@ with bot.connect_db() as conn:
     schema_version = conn.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()[0]
     chat_kept = conn.execute("SELECT value FROM settings WHERE key='group_chat_id'").fetchone()[0]
 assert {"first_seen_at", "notify_attempts", "notify_last_error"} <= columns
-assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", "source_health", "game_knowledge"} <= tables
+assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", "source_health", "game_knowledge", "ai_knowledge"} <= tables
 assert legacy_row == (8, 4, 9, 1), legacy_row
-assert schema_version == "5"
+assert schema_version == "6"
 assert chat_kept == "-100777"
-backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.23 Premium-*"))
+backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.25 Ultimate-*"))
 assert backups, "перед миграцией должна создаваться резервная копия"
 # Повторная инициализация на уже обновлённой базе новых копий не создаёт.
 bot.init_db()
-assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.23 Premium-*"))) == len(backups)
+assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.25 Ultimate-*"))) == len(backups)
 
 # --- 11. Серии и личные рекорды: один раз на событие --------------------------
 fresh_db()
@@ -570,7 +570,7 @@ print("OK: 6.21 отчёты по Europe/Moscow, идемпотентность,
       "восстановление матчей, миграция 6.20, серии/рекорды, защита ИИ-комментария, разбор матча, статусы источников")
 
 
-# --- 6.23 Premium: hero metadata cache and honest empty reports ----------------
+# --- 6.24 Premium: hero metadata cache and honest empty reports ----------------
 fresh_db()
 assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
 class HeroResponse:
@@ -587,7 +587,7 @@ assert bot.hero_name(7) == "Seven"
 assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
 assert bot.format_day_report(bot.day_report_facts(date(2026, 12, 1)), "final", "23:59")
 
-# --- 6.23 Premium+: versioned game knowledge, safe AI tools and 10-match paging ---
+# --- 6.24 Premium+: versioned game knowledge, safe AI tools and 10-match paging ---
 # Knowledge records are stored as source payloads, and a failed category must not
 # erase its last successful cache.
 fresh_db()
@@ -637,15 +637,20 @@ assert win_total < total0 and all(row[2] == 1 for row in win_rows)
 hero_rows, hero_total, _, _ = bot.panel_match_rows(0, "all", "4", "all")
 assert hero_total == 1 and hero_rows[0][6] == 4
 page_text, _, _ = bot.panel_matches_view(0, "all", "all", "all")
-assert "Infernus" in page_text and "K/D/A" not in page_text
-assert "Победа" in page_text or "Поражение" in page_text
-assert "⌕ Поиск героя" not in page_text
-assert "Разбор" not in page_text and "ID" not in page_text
+assert "Нажми на игру" in page_text and "ID" not in page_text
 markup = bot.panel_matches_keyboard(0, 1, "all", "all", "all")
 all_buttons = [button for row in markup.inline_keyboard for button in row]
 assert any(button.callback_data.startswith("panel:matches:1:") for button in all_buttons)
 assert any(button.callback_data.startswith("panel:hero_search:") for button in all_buttons)
+match_buttons = [button for button in all_buttons if button.callback_data.startswith("panel:review:")]
+assert match_buttons and any("Infernus" in button.text for button in match_buttons)
+assert any("Победа" in button.text or "Поражение" in button.text for button in match_buttons)
+assert any("KDA " in button.text and "/" in button.text for button in match_buttons)  # K/D/A visible before opening details
+assert all(len(button.text) <= 64 for button in match_buttons)
+assert all("Открыть подробности матча" not in button.text for button in match_buttons)
 assert len(markup.inline_keyboard) < 18  # no giant grid of all cached heroes
+hero_suggestions = bot.player_hero_suggestions("Infernus", limit=8)
+assert hero_suggestions and hero_suggestions[0]["name"] == "Infernus" and hero_suggestions[0]["played"] is True
 
 # Tool-call loop: the model requests a whitelisted read tool, receives its result,
 # then produces a user-facing final answer. No arbitrary Python/SQL is executable.
@@ -819,5 +824,5 @@ with bot.connect_db() as conn:
     assert conn.execute("SELECT kills,deaths,assists FROM matches WHERE match_id=99221").fetchone()==(6,2,8)
     assert conn.execute("SELECT content FROM ai_messages WHERE chat_id='private-1'").fetchone()[0]=="legacy AI history"
     assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"hero_cache","game_knowledge","presence_events"}
-assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.23 Premium-*"))
+assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.25 Ultimate-*"))
 print("OK: 6.21 schema v2 -> 6.22 schema v5 backup and history preservation")
