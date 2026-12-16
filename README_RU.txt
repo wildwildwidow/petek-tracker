@@ -174,3 +174,15 @@ DEADCHAPS API
 DEADCHAPS_API_KEY остаётся в Railway. Полноценный клиент не включён без
 официального API-контракта; ключ нельзя отправлять в неизвестные endpoints.
 См. CHANGELOG_6_25_RU.txt и QA_REPORT_RU.txt.
+
+DEADCHAPS API (6.26)
+--------------------
+Команда /deadchaps проверяет scopes ключа через GET /api/v1/me и показывает
+профиль/историю ПЕТЕК, если доступны players.profile и matches.read.
+Ключ хранится только в Railway Variable DEADCHAPS_API_KEY и передаётся
+сервером в X-API-Key. Локальный квотный предохранитель по умолчанию настроен
+консервативно под Basic: 1500/сутки планово, 2000/сутки жёстко, 20/мин планово,
+30/мин жёстко. Менять лимиты следует только после проверки тарифа через /me.
+
+Lobby, win chance и Draft Tool не считаются активированными, пока команда /me
+не подтвердит scopes lobby.read, winchance.read и drafts.write.

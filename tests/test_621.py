@@ -359,11 +359,11 @@ assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", 
 assert legacy_row == (8, 4, 9, 1), legacy_row
 assert schema_version == "6"
 assert chat_kept == "-100777"
-backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.25 Ultimate-*"))
+backups = list(Path(TMP_ROOT).glob(f"legacy_620.sqlite3.bak-{bot.BOT_VERSION}-*"))
 assert backups, "перед миграцией должна создаваться резервная копия"
 # Повторная инициализация на уже обновлённой базе новых копий не создаёт.
 bot.init_db()
-assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.25 Ultimate-*"))) == len(backups)
+assert len(list(Path(TMP_ROOT).glob(f"legacy_620.sqlite3.bak-{bot.BOT_VERSION}-*"))) == len(backups)
 
 # --- 11. Серии и личные рекорды: один раз на событие --------------------------
 fresh_db()
@@ -824,5 +824,5 @@ with bot.connect_db() as conn:
     assert conn.execute("SELECT kills,deaths,assists FROM matches WHERE match_id=99221").fetchone()==(6,2,8)
     assert conn.execute("SELECT content FROM ai_messages WHERE chat_id='private-1'").fetchone()[0]=="legacy AI history"
     assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"hero_cache","game_knowledge","presence_events"}
-assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.25 Ultimate-*"))
+assert list(legacy_621_path.parent.glob(legacy_621_path.name+f".bak-{bot.BOT_VERSION}-*"))
 print("OK: 6.21 schema v2 -> 6.22 schema v5 backup and history preservation")

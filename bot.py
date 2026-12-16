@@ -7,13 +7,17 @@ import os
 import re
 import html
 import sqlite3
+import sys
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from dotenv import load_dotenv
+from deadchaps_client import (DeadChapsClient, DeadChapsError, BudgetExceeded,
+                              format_player_summary, format_recent_matches)
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, InputMediaPhoto
 from telegram.error import BadRequest
 from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
@@ -31,7 +35,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.25 Ultimate"
+BOT_VERSION = "6.26 DeadChaps Foundation"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -6326,6 +6330,59 @@ async def cmd_roast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_spontaneous_roast(context.application, active_match=active)
 
 
+async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the actual DeadChaps key scopes and the Petek profile when permitted."""
+    if not DEADCHAPS_API_KEY:
+        await update.effective_message.reply_text("DeadChaps не настроен: добавь DEADCHAPS_API_KEY в Railway Variables.")
+        return
+    message = await update.effective_message.reply_text("🔎 Проверяю разрешения и данные DeadChaps…")
+    client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
+    try:
+        me = await asyncio.wait_for(client.me(), timeout=18)
+        scopes = me.get("scopes") or []
+        tier = me.get("tier") or "неизвестен"
+        remaining = me.get("remaining", "—")
+        reset_in = me.get("reset_in", "—")
+        lines = [
+            "🧩 <b>DeadChaps · доступ ключа</b>",
+            f"Тариф: <b>{html.escape(str(tier))}</b>",
+            f"Остаток в текущем лимите: <b>{remaining}</b> · сброс через {reset_in} сек.",
+            "Разрешения: " + (", ".join(html.escape(str(x)) for x in scopes) if scopes else "не указаны"),
+        ]
+        if client.last_rate_limit.get("limit") is not None:
+            lines.append(f"Лимит ответа API: {client.last_rate_limit['remaining']}/{client.last_rate_limit['limit']}")
+        sid = ACCOUNT_ID
+        if client.has_scope(me, "players.profile"):
+            player = await asyncio.wait_for(client.player(sid), timeout=18)
+            lines.extend(["", format_player_summary(player)])
+        else:
+            lines.append("\nПрофиль недоступен: ключу не выдан players.profile.")
+        if client.has_scope(me, "matches.read"):
+            history = await asyncio.wait_for(client.player_matches(sid), timeout=18)
+            lines.extend(["", format_recent_matches(history, tz=LOCAL_TZ)])
+        else:
+            lines.append("\nИстория недоступна: ключу не выдан matches.read.")
+        lines.append("\nТеги лобби, win chance и Draft Tool будут включены после подтверждения соответствующих scopes.")
+        await message.edit_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+    except BudgetExceeded as exc:
+        await message.edit_text(f"⏳ Локальный предохранитель квоты DeadChaps: {html.escape(str(exc))}. Повтор через {exc.retry_after or '—'} сек.")
+    except DeadChapsError as exc:
+        if exc.code == "scope_denied":
+            detail = "Ключу не выдано нужное разрешение (scope)."
+        elif exc.code in {"rate_limited", "temporarily_unavailable"}:
+            detail = f"Временное ограничение API. Повторить через {exc.retry_after or 'несколько секунд'}."
+        elif exc.code in {"invalid_key", "missing_key"}:
+            detail = "Ключ DeadChaps не принят. Проверь DEADCHAPS_API_KEY в Railway."
+        else:
+            detail = f"{exc.code}: {exc}"
+        await message.edit_text("⚠️ DeadChaps: " + html.escape(detail))
+    except asyncio.TimeoutError:
+        await message.edit_text("⏳ DeadChaps отвечает слишком долго. Попробуй позже; повторные запросы сейчас не запускаю.")
+    except Exception:
+        log.exception("Ошибка команды /deadchaps")
+        await message.edit_text("⚠️ Не удалось получить данные DeadChaps. Подробности записаны в журнал без вывода API-ключа.")
+
+
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Compact public alias for the full source-health diagnostics."""
     await cmd_health(update, context)
@@ -6595,6 +6652,7 @@ async def post_init(app: Application):
             BotCommand("start", "Главная панель"),
             BotCommand("matches", "Матчи, фильтры и разборы"),
             BotCommand("status", "Активность и состояние источников"),
+            BotCommand("deadchaps", "Ранг, ладдер и профиль DeadChaps"),
             BotCommand("ai", "Проверка ИИ и диалог"),
             BotCommand("report", "Отчёты и ручная сводка"),
             BotCommand("setgroup", "Подключить эту группу"),
@@ -6656,6 +6714,7 @@ def main():
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
     app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("deadchaps", cmd_deadchaps))
     app.add_handler(CommandHandler("report", cmd_report))
     # Keep every command documented in /help actually registered.
     app.add_handler(CommandHandler("ai", cmd_ai))
