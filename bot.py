@@ -38,7 +38,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "9.0 Unified Preview"
+BOT_VERSION = "9.2 Web Polish"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -1397,7 +1397,7 @@ def execute_tracker_tool(name, arguments):
     if name == "tracker_mode_stats":
         mode = args.get("mode", "ranked")
         period = args.get("period", "all")
-        return {"statistics": rating_stats_text(period, mode), "source": "local history, verified DeadChaps modes"}
+        return {"statistics": rating_stats_text(period, mode), "source": "local history, verified Valve and DeadChaps modes"}
     if name == "tracker_get_presence":
         state = current_activity_snapshot()
         discord_raw = _read_json_setting("discord_presence_json")
@@ -1567,17 +1567,18 @@ async def execute_tracker_tool_async(name, arguments):
     return execute_tracker_tool(name,args)
 
 
-async def groq_tracker_completion(messages, max_tool_rounds=3):
+async def groq_tracker_completion(messages, max_tool_rounds=3, public=False):
     """OpenAI-compatible Groq tool calling with a strict local read-only allowlist."""
     if not GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY не задан")
     from ai_engine.prompt import SYSTEM_PROMPT
     from ai_engine.tools import dispatch, encode_result
     working = [{"role":"system","content":SYSTEM_PROMPT}] + list(messages)
+    schemas = [t for t in TRACKER_TOOL_SCHEMAS if not public or t["function"]["name"] in {"tracker_mode_stats","tracker_search_game_knowledge","tracker_get_hero_stats","tracker_get_meta_builds","tracker_get_counter_stats","tracker_get_synergy_stats"}]
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(50.0, connect=10.0)) as client:
         for _ in range(max_tool_rounds + 1):
-            payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,**({"tools":TRACKER_TOOL_SCHEMAS,"tool_choice":"auto"} if _ < max_tool_rounds else {})}
+            payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,**({"tools":schemas,"tool_choice":"auto"} if _ < max_tool_rounds else {})}
             response = None
             for attempt in range(3):
                 try:
@@ -1604,7 +1605,7 @@ async def groq_tracker_completion(messages, max_tool_rounds=3):
                 raise RuntimeError("Слишком много вызовов инструментов")
             for call in calls:
                 fn=call.get("function") or {}; name=fn.get("name")
-                result = await dispatch(name, fn.get("arguments"), TRACKER_TOOL_SCHEMAS, execute_tracker_tool, execute_tracker_tool_async)
+                result = await dispatch(name, fn.get("arguments"), schemas, execute_tracker_tool, execute_tracker_tool_async)
                 working.append({"role":"tool","tool_call_id":call.get("id",""),"content":encode_result(result)})
         raise RuntimeError("ИИ превысил допустимое число последовательных вызовов инструментов")
 
@@ -2068,11 +2069,11 @@ def fetch_recent_matches(limit=10):
         """, (limit,)).fetchall()
 
 
-async def fetch_history(client):
+async def fetch_history(client, force=False):
     # Use the user's own Deadlock API key when configured; it improves access to
     # queued/S3 metadata, but never force a Steam refetch from the history endpoint.
     headers = {"X-API-KEY": DEADLOCK_API_KEY} if DEADLOCK_API_KEY else None
-    response = await client.get(API_URL, timeout=30, headers=headers)
+    response = await client.get(API_URL, timeout=60 if force else 30, headers=headers, **({"params":{"force_refetch":"true"}} if force else {}))
     if response.status_code == 429:
         # The API may return its cached ClickHouse history as a fallback on Steam quota exhaustion.
         try:
@@ -3484,6 +3485,9 @@ def store_history_matches(history, notify_max_age_hours=None):
         except (KeyError, TypeError, ValueError):
             continue
         if mid in existing:
+            # Refresh previously stored partial records, including mode metadata.
+            try: insert_match(item)
+            except Exception: log.warning("Не удалось обновить матч %s", mid, exc_info=True)
             continue
         try:
             if not insert_match(item):
@@ -4707,6 +4711,16 @@ async def poll_loop(app: Application):
             set_setting("last_history_request_at", int(datetime.now(timezone.utc).timestamp()))
             try:
                 history = await fetch_history(client)
+                # One historical recovery attempt per day until a successful full refresh.
+                if get_setting("history_full_refresh_v91") != "1" and _utc_now()-int(get_setting("history_full_attempt_v91") or 0)>=86400:
+                    set_setting("history_full_attempt_v91", _utc_now())
+                    try:
+                        full = await fetch_history(client, force=True)
+                        if full:
+                            history = list({int(m['match_id']):m for m in full+history}.values())
+                            set_setting("history_full_refresh_v91", "1")
+                    except Exception as exc:
+                        log.warning("Historical refresh unavailable: %s", type(exc).__name__)
                 set_setting("last_history_sync_at", int(datetime.now(timezone.utc).timestamp()))
                 set_setting("last_history_sync_error", "")
                 record_source_result("deadlock_api", True)
@@ -5739,7 +5753,7 @@ def rating_stats_text(period="all", mode="all"):
 
 def mode_rating_view(action, period, mode, page=0):
     text = rating_stats_text(period, mode)
-    rows = [[InlineKeyboardButton(("• " if mode==v else "")+mode_stats.MODES[v], callback_data=f"panel:{action}:{period}:{v}:0") for v in group] for group in (("ranked","unranked"),("brawl","customs"),("all","unknown"))]
+    rows = [[InlineKeyboardButton(("• " if mode==v else "")+mode_stats.MODES[v], callback_data=f"panel:{action}:{period}:{v}:0") for v in group] for group in (("ranked","unranked"),("brawl","customs"),("all",))]
     if action == "ratingmatches":
         condition, params = mode_stats.condition(mode)
         with connect_db() as conn:
@@ -5755,12 +5769,12 @@ def mode_rating_view(action, period, mode, page=0):
         rows.append([InlineKeyboardButton(label,callback_data=f"panel:ratingstats:{v}:{mode}:0") for v,label in (("day","День"),("week","Неделя"),("month","Месяц"),("all","Всё"))])
     rows.append([InlineKeyboardButton("Матчи",callback_data=f"panel:ratingmatches:all:{mode}:0"),InlineKeyboardButton("Статистика",callback_data=f"panel:ratingstats:all:{mode}:0")])
     rows.append([InlineKeyboardButton("← Рейтинг",callback_data="panel:rating"),InlineKeyboardButton("Главная",callback_data="panel:home")])
-    return text+"\n\nРежимы подтверждаются DeadChaps; неизвестные матчи не входят в Ranked.", InlineKeyboardMarkup(rows)
+    return text+"\n\nРежимы подтверждаются Deadlock API и DeadChaps; неизвестные матчи не входят в Ranked.", InlineKeyboardMarkup(rows)
 
 
 def rating_heroes_text():
     with connect_db() as conn:
-        rows=conn.execute("SELECT hero_id, COUNT(*), SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END) FROM matches WHERE outcome IN (1,2) AND hero_id IS NOT NULL GROUP BY hero_id ORDER BY COUNT(*) DESC LIMIT 20").fetchall()
+        rows=conn.execute("SELECT hero_id, COUNT(*), SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END) FROM matches WHERE outcome IN (1,2) AND hero_id IS NOT NULL GROUP BY hero_id ORDER BY COUNT(*) DESC").fetchall()
     if not rows: return "<b>🦸 ГЕРОИ ПЕТЬКА</b>\nПока нет сохранённых матчей с данными о героях."
     lines=["<b>🦸 ГЕРОИ ПЕТЬКА</b>", "Матчи · победы · поражения · винрейт", ""]
     for hid,games,wins,losses in rows:

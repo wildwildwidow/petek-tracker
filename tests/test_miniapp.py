@@ -47,7 +47,7 @@ def test_url(monkeypatch):
     assert url()==''
 
 @pytest.mark.asyncio
-async def test_http_server(monkeypatch):
+async def test_http_server(monkeypatch,tmp_path):
     import logging
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -56,7 +56,12 @@ async def test_http_server(monkeypatch):
     monkeypatch.setenv('PORT','0')
     monkeypatch.setenv('MINIAPP_URL','https://example.com')
     app=SimpleNamespace(bot_data={},bot=SimpleNamespace(set_chat_menu_button=AsyncMock()))
-    b=SimpleNamespace(BOT_TOKEN='token',BOT_VERSION='7.1',log=logging.getLogger('test'))
+    import sqlite3
+    db=tmp_path/'public.db'
+    def connect(): return sqlite3.connect(db)
+    with connect() as c:
+        c.execute('CREATE TABLE matches(match_id INTEGER PRIMARY KEY,start_time INTEGER,outcome INTEGER,kills INTEGER,deaths INTEGER,assists INTEGER,hero_id INTEGER,duration INTEGER,net_worth INTEGER)')
+    b=SimpleNamespace(BOT_TOKEN='token',BOT_VERSION='7.1',log=logging.getLogger('test'),connect_db=connect,DB_PATH=str(db),ACCOUNT_ID=1,hero_name=str,current_activity_snapshot=lambda:{},get_setting=lambda k:None)
     import telegram
     monkeypatch.setattr(telegram,'MenuButtonWebApp',lambda **kw:kw,raising=False)
     monkeypatch.setattr(telegram,'WebAppInfo',lambda url:url,raising=False)
@@ -73,7 +78,11 @@ async def test_http_server(monkeypatch):
             async with session.get(base+'/static/app.js') as r:
                 assert r.status==200
             async with session.get(base+'/api/dashboard') as r:
-                assert r.status==401 and 'error' in await r.json()
+                assert r.status==200 and (await r.json())['stats']['games']==0
+            async with session.post(base+'/api/preferences',json={'daily':False}) as r:
+                assert r.status==403
+            async with session.get(base+'/api/dashboard',headers={'X-Telegram-Init-Data':'invalid'}) as r:
+                assert r.status==401
         app.bot.set_chat_menu_button.assert_awaited_once()
     finally: await runner.cleanup()
 

@@ -22,18 +22,35 @@ def condition(mode):
     if mode not in MODES: raise ValueError('Unknown mode')
     return 'match_id IN (SELECT match_id FROM match_modes_verified WHERE mode=?)',[mode]
 
+def reconcile(conn):
+    """Use explicit Valve mode enums already persisted by the history API."""
+    ensure(conn)
+    columns={r[1] for r in conn.execute('PRAGMA table_info(matches)')}
+    if not {'game_mode','match_mode'} <= columns: return
+    conn.execute("""INSERT INTO match_modes_verified(match_id,mode)
+        SELECT match_id, CASE WHEN game_mode=4 THEN 'brawl'
+          WHEN match_mode=2 THEN 'customs' WHEN game_mode=1 AND match_mode=4 THEN 'ranked'
+          WHEN game_mode=1 AND match_mode=1 THEN 'unranked' END
+        FROM matches WHERE game_mode=4 OR match_mode=2 OR (game_mode=1 AND match_mode IN (1,4))
+        ON CONFLICT(match_id) DO UPDATE SET mode=excluded.mode WHERE mode<>excluded.mode""")
+    # Explicit noncompetitive modes must not inherit a stale ranked label.
+    conn.execute("DELETE FROM match_modes_verified WHERE match_id IN (SELECT match_id FROM matches WHERE game_mode<>4 AND match_mode IN (3,5,6,7,8))")
+
 def restore(conn):
     """One-time migration of cached history, newest labels win."""
     import json
     ensure(conn)
     conn.execute('CREATE TABLE IF NOT EXISTS match_mode_migration (done INTEGER PRIMARY KEY)')
-    if conn.execute('SELECT 1 FROM match_mode_migration WHERE done=2').fetchone(): return
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deadchaps_api_snapshots'").fetchone(): return
+    if conn.execute('SELECT 1 FROM match_mode_migration WHERE done=2').fetchone():
+        reconcile(conn); return
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deadchaps_api_snapshots'").fetchone():
+        reconcile(conn); return
     for (raw,) in conn.execute("SELECT payload_json FROM deadchaps_api_snapshots WHERE endpoint LIKE '/players/%/matches' OR endpoint='/matches' ORDER BY saved_at ASC"):
         try: payload=json.loads(raw)
         except (ValueError,TypeError): continue
         if isinstance(payload,dict): remember(conn,payload)
     conn.execute('INSERT OR IGNORE INTO match_mode_migration VALUES (2)')
+    reconcile(conn)
 
 def coverage(conn):
     ensure(conn)
