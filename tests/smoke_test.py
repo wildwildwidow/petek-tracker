@@ -118,10 +118,10 @@ asyncio.run(_test_ingest_wakeup())
 for key, asset in bot.PANEL_IMAGES.items():
     assert asset.is_file(), f"Missing panel image: {key} -> {asset}"
 menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
-assert "panel:rating" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:home" in menu_callbacks and len(menu_callbacks)==2
 assert "panel:health" in menu_callbacks
 menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
-assert "panel:rating" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:home" in menu_callbacks and len(menu_callbacks)==2
 assert "panel:health" in menu_callbacks
 
 # Every command function must be registered; the help text names the actual command set.
@@ -692,7 +692,7 @@ async def test_ai_deep_link_welcome():
 asyncio.run(test_ai_deep_link_welcome())
 keyboard = bot.panel_keyboard("home")
 flat_buttons = [button for row in keyboard.inline_keyboard for button in row]
-ai_button = next(button for button in flat_buttons if button.text == "🤖 Общаться с ИИ")
+ai_button = next(button for button in flat_buttons if button.text == "✦ ИИ")
 assert ai_button.url == "https://t.me/PetekTrackerBot?start=ai"
 assert all("музык" not in button.text.lower() for button in flat_buttons)
 assert "start=ai" in source and 'context.args[0].lower() == "ai"' in source

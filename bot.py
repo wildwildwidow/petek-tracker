@@ -34,9 +34,11 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "7.1 Mini App Stability"
+BOT_VERSION = "8.0 Mini App Edition"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -5309,7 +5311,7 @@ async def run_discord_presence(app: Application):
                 presence_found = True
                 await record_presence(guild.id, member.status, member.activities, notify=False)
             # Voice states are supplied in the guild state, including active Go Live when exposed.
-            voice_state = guild.voice_states.get(target_user_id)
+            voice_state = member.voice if member is not None else None
             if voice_state is not None:
                 voice_found = True
                 await save_voice_snapshot(guild.id, voice_state.channel, voice_state, notify=False)
@@ -5606,62 +5608,21 @@ def panel_matches_keyboard(page=0,max_page=0,period="all",hero="all",result="all
 
 
 def panel_keyboard(active="home"):
-    """Deadlock-themed navigation with a direct entry to the private AI conversation."""
+    from miniapp import main_link
     username = str(BOT_USERNAME or "PetekTrackerBot").strip().lstrip("@")
-    ai_url = f"https://t.me/{username}?start=ai"
-    sections = [
-        ("home", "✦ Главная"), ("activity", "◉ Сейчас"),
-        ("matches", "🏆 Матчи"), ("stats", "▥ Статистика"),
-        ("review", "⌖ Анализ"), ("rating", "🏆 Рейтинг"),
-        ("health", "⬡ Статус"), ("help", "❔ Как пользоваться"),
-    ]
-    buttons = {}
-    for key, label in sections:
-        buttons[key] = InlineKeyboardButton(("🟣 " if key == active else "") + label,
-                                             callback_data=f"panel:{key}")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🤖 Общаться с ИИ", url=ai_url)],
-        [buttons["home"], buttons["activity"]],
-        [buttons["matches"], buttons["stats"]],
-        [buttons["review"], buttons["rating"]],
-        [buttons["health"], buttons["help"]],
+        [InlineKeyboardButton("🟣 Открыть PETEK TRACKER", url=main_link(username))],
+        [InlineKeyboardButton("◉ Статус", callback_data="panel:health"),
+         InlineKeyboardButton("✦ ИИ", url=f"https://t.me/{username}?start=ai")],
         [InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
     ])
 
 
 def panel_home_text():
-    now = datetime.now(LOCAL_TZ).strftime("%H:%M")
-    discord_ok = get_setting("discord_connected") == "1"
-    live_id = get_setting("last_live_match_id") or ""
-    live_status = get_setting("live_stream_status") or "ожидание"
-    if live_id and live_status in {"active", "pending", "retry", "connecting"}:
-        activity = "🟢 <b>Матч найден.</b> Получаю игровые данные."
-    elif activity_confirms_deadlock():
-        activity = "🟡 <b>Deadlock запущен.</b> Ищу подтверждение конкретного матча."
-    elif discord_ok:
-        activity = "⚪ <b>Ожидание игры.</b> Discord подключён, новых игровых сигналов нет."
-    else:
-        activity = "⚪ <b>Ожидаю подтверждения активности.</b>"
-    snapshot = current_activity_snapshot()
-    current_line = render_activity_summary(snapshot) or "Подтверждённой игровой активности сейчас нет."
-    return (
-        "<b>⟡ PETEK TRACKER</b>  ·  <i>DEADLOCK COMPANION</i>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"{activity}\n\n"
-        "<b>СЕЙЧАС</b>\n"
-        f"{html.escape(current_line[:220])}\n\n"
-        "<b>ЧТО МОЖНО СДЕЛАТЬ</b>\n"
-        "◉ <b>Сейчас</b> — проверить игру и активность\n"
-        "🏆 <b>Матчи</b> — открыть историю, фильтры и результаты\n"
-        "▥ <b>Статистика</b> — посмотреть игровые показатели\n"
-        "⌖ <b>Анализ</b> — открыть разбор матчей и советы\n"
-        "🏆 <b>Рейтинг</b> — профиль Петька, матчи, винрейт, герои и рекорды\n"
-        "⬡ <b>Статус</b> — кратко проверить работу бота и источников\n\n"
-        "<b>БЫСТРЫЙ СТАРТ</b>\n"
-        "Нажимай кнопки меню — команды вводить не обязательно. "
-        "Для вопросов нажми «Общаться с ИИ» и открой личный диалог.\n\n"
-        f"<i>{now} · {html.escape(TIMEZONE_NAME)}</i>"
-    )
+    current = render_activity_summary(current_activity_snapshot()) or "Нет подтверждённой активности."
+    return ("<b>✦ PETEK TRACKER 8.0</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
+            + html.escape(current[:350]) + "\n\nМатчи, Ranked, аналитика и прожарки — в приложении. "
+            "ИИ также доступен через личный диалог.\n")
 
 
 def panel_image_for(action):
@@ -7370,22 +7331,22 @@ async def post_init(app: Application):
         commands = [
             BotCommand("start", "Открыть главное меню"),
             BotCommand("miniapp", "Открыть Tracker Mini App"),
-            BotCommand("matches", "История матчей"),
             BotCommand("status", "Что сейчас происходит"),
-            BotCommand("deadchaps", "Профиль и статистика DeadChaps"),
             BotCommand("ai", "Задать вопрос ИИ"),
-            BotCommand("report", "Отчёты"),
-            BotCommand("help", "Как пользоваться ботом"),
-            BotCommand("setgroup", "Подключить группу"),
         ]
-        from telegram import BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
+        from telegram import BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats, BotCommandScopeChat, BotCommandScopeChatAdministrators
         await app.bot.set_my_commands(commands)
         await app.bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
         await app.bot.set_my_commands(commands, scope=BotCommandScopeAllGroupChats())
+        group_id = get_setting("group_chat_id")
+        if group_id:
+            for scope in (BotCommandScopeChat(int(group_id)), BotCommandScopeChatAdministrators(int(group_id))):
+                for lang in (None, "ru", "en"):
+                    await app.bot.set_my_commands(commands, scope=scope, language_code=lang)
     except Exception:
         log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
     group_chat_id = get_setting("group_chat_id")
-    if group_chat_id and not get_setting(f"panel_message_id_{group_chat_id}"):
+    if group_chat_id:
         try:
             fake_chat = SimpleNamespace(id=int(group_chat_id), type="supergroup")
             await _cmd_panel_impl(SimpleNamespace(effective_chat=fake_chat), SimpleNamespace(bot=app.bot))

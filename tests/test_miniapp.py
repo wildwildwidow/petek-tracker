@@ -76,3 +76,17 @@ async def test_http_server(monkeypatch):
                 assert r.status==401 and 'error' in await r.json()
         app.bot.set_chat_menu_button.assert_awaited_once()
     finally: await runner.cleanup()
+
+@pytest.mark.asyncio
+async def test_group_entry(monkeypatch):
+    import telegram
+    monkeypatch.setattr(telegram,"WebAppInfo",lambda url:url,raising=False)
+    from miniapp import command
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    monkeypatch.setenv('MINIAPP_URL','https://example.com')
+    reply=AsyncMock()
+    update=SimpleNamespace(effective_chat=SimpleNamespace(type='supergroup'),effective_message=SimpleNamespace(reply_text=reply))
+    ctx=SimpleNamespace(application=SimpleNamespace(bot_data={'miniapp_runner':True}),bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username='TrackerBot'))))
+    await command(update,ctx)
+    assert reply.call_args.kwargs['reply_markup'].inline_keyboard[0][0].url=='https://t.me/TrackerBot?startapp'

@@ -28,6 +28,9 @@ def url():
     parsed = urlsplit(address)
     return address.rstrip('/') if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password else ''
 
+def main_link(username):
+    return f"https://t.me/{username}?startapp"
+
 async def command(update, context):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     address=url()
@@ -36,10 +39,10 @@ async def command(update, context):
     if not context.application.bot_data.get('miniapp_runner'):
         await update.effective_message.reply_text('Веб-сервер Mini App не запущен. Проверь Deploy Logs Railway.'); return
     if update.effective_chat.type=='private':
-        await update.effective_message.reply_text('🟣 PETEK TRACKER 7.1',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
+        await update.effective_message.reply_text('🟣 PETEK TRACKER 8.0',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
     else:
         me=await context.bot.get_me()
-        await update.effective_message.reply_text('Открой Mini App в личке:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=f'https://t.me/{me.username}?start=miniapp')]]))
+        await update.effective_message.reply_text('Открой PETEK TRACKER:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=main_link(me.username))]]))
 
 def snapshot(conn, endpoint, entity):
     try:
@@ -78,7 +81,7 @@ def dashboard(b, mode, days, page=0):
 
 async def start(app,b):
     from telegram import MenuButtonWebApp, WebAppInfo
-    locks={}; slots=asyncio.Semaphore(3); memberships={}
+    locks={}; slots=asyncio.Semaphore(3); recent={}
     @web.middleware
     async def errors(req, handler):
         try: return await handler(req)
@@ -93,21 +96,14 @@ async def start(app,b):
         if req.path.startswith('/api/'):
             try: req['uid']=authenticate(req.headers.get('X-Telegram-Init-Data',''),b.BOT_TOKEN)
             except (ValueError,KeyError,TypeError,OverflowError,AttributeError): return web.json_response({'error':'Открой приложение из Telegram заново.'},status=401)
-            # Existing group membership or explicit allowlist; fail closed.
-            allowed={x.strip() for x in os.getenv('MINIAPP_ALLOWED_USERS','').split(',') if x.strip()}
-            if str(req['uid']) not in allowed:
-                group=b.get_setting('group_chat_id')
-                try:
-                    key=(group,req['uid']); cached=memberships.get(key)
-                    member=cached[1] if cached and time.monotonic()-cached[0]<60 else (await app.bot.get_chat_member(int(group),req['uid']) if group else None)
-                    if len(memberships)>2048: memberships.clear()
-                    memberships[key]=(time.monotonic(),member)
-                    if not member or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): raise ValueError()
-                except Exception: return web.json_response({'error':'Доступ только участникам подключённой группы.'},status=403)
         response=await handler(req)
         response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'
         return response
-    async def index(req): return web.FileResponse(ROOT/'index.html')
+    async def index(req):
+        from html import escape
+        username=app.bot_data.get('bot_username','')
+        link=main_link(username) if username else ''
+        return web.Response(text=(ROOT/'index.html').read_text(encoding='utf-8').replace('__BOT_LINK__',escape(link,quote=True)),content_type='text/html')
     async def health(req): return web.json_response({'status':'ok','version':b.BOT_VERSION,'miniapp':True})
     async def data(req):
         mode=req.query.get('mode','ranked'); days=req.query.get('days','0')
@@ -122,7 +118,10 @@ async def start(app,b):
         mid=req.match_info['mid']
         if not mid.isdigit(): raise web.HTTPBadRequest()
         with b.connect_db() as c:
-            if not c.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone(): raise web.HTTPNotFound()
+            c.row_factory=sqlite3.Row
+            base=c.execute('SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth FROM matches WHERE match_id=?',(mid,)).fetchone()
+            if not base: raise web.HTTPNotFound()
+            base=dict(base); base['hero']=b.hero_name(base['hero_id'])
             d=snapshot(c,'/matches/'+mid,mid); curve=snapshot(c,'/matches/'+mid+'/win-chance','win-chance')
             if not d:
                 try:
@@ -131,23 +130,35 @@ async def start(app,b):
                             if str(m.get('match_id'))==mid: d={'data':m,'saved_at':stamp}; break
                         if d: break
                 except __import__('sqlite3').OperationalError: pass
-        return web.json_response({'detail':d,'curve':curve})
+        return web.json_response({'detail':d,'curve':curve,'base':base})
     async def chat(req):
         uid=req['uid']; body=await req.json()
         if not isinstance(body,dict): raise web.HTTPBadRequest()
         text=body.get('text','')
         if not isinstance(text,str) or not text.strip() or len(text)>2000: raise web.HTTPBadRequest()
+        mode=body.get('persona','troll')
+        personas={'troll':'Дерзкий игровой тролль.','coach':'Практичный тренер, давай конкретные советы.','friend':'Дружелюбный собеседник.','analyst':'Строгий аналитик, отделяй факты от гипотез.'}
+        if not isinstance(mode,str) or mode not in personas: raise web.HTTPBadRequest()
+        now=time.monotonic()
+        if len(recent)>4096:
+            for k in list(recent):
+                if now-recent[k]>60 and not locks[k].locked(): recent.pop(k); locks.pop(k)
+        if uid not in recent and len(recent)>=4096: return web.json_response({'error':'Сервер занят.'},status=429)
+        if now-recent.get(uid,-100)<5: return web.json_response({'error':'Подожди 5 секунд.'},status=429)
+        recent[uid]=now
         lock=locks.setdefault(uid,asyncio.Lock())
         if lock.locked() or slots.locked(): return web.json_response({'error':'ИИ занят, повтори чуть позже.'},status=429)
         async with lock,slots:
             history=b.get_ai_history(uid); knowledge=b.get_ai_knowledge(uid)
+            local=await asyncio.to_thread(dashboard,b,'ranked',30,0)
+            knowledge=str(knowledge)[:1500]+'\nRanked 30 дней: '+json.dumps({k:local[k] for k in ('stats','records','streak','heroes')},ensure_ascii=False,default=str)[:3500]
             if text.lower().startswith('запомни:') and text[8:].strip():
                 b.save_ai_knowledge(uid,text[8:].strip(),kind='user_note')
                 return web.json_response({'answer':'Запомнил твою заметку.'})
             if text.lower()=='очистить диалог':
                 b.clear_ai_history(uid)
                 return web.json_response({'answer':'История диалога очищена. Сохранённые заметки не удалены.'})
-            messages=[{'role':'system','content':b.AI_SYSTEM_PROMPT+'\nТы игровой аналитик и остроумный тролль. Шути о подтвержденных игровых событиях, не выдумывай факты. Отвечай на свободный текст. Контекст: '+str(knowledge)[:5000]}]+history+[{'role':'user','content':text}]
+            messages=[{'role':'system','content':b.AI_SYSTEM_PROMPT+'\n'+personas[mode]+'\nТы игровой аналитик и остроумный тролль. Шути о подтвержденных игровых событиях, не выдумывай факты. Отвечай на свободный текст. Контекст: '+str(knowledge)[:5000]}]+history+[{'role':'user','content':text}]
             try:
                 answer=await asyncio.wait_for(b.groq_tracker_completion(messages),20)
                 if not isinstance(answer,str) or not answer.strip(): raise ValueError('empty response')
