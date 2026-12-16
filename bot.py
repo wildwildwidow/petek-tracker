@@ -38,7 +38,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "8.1 Arena Edition"
+BOT_VERSION = "9.0 Unified Preview"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -68,7 +68,7 @@ if not LIVE_QUERY_TABLE.replace("_", "").isalnum():
     LIVE_QUERY_TABLE = "player_controller"
 DEADLOCK_API_KEY = os.getenv("DEADLOCK_API_KEY", "").strip()
 DEADCHAPS_API_KEY = os.getenv("DEADCHAPS_API_KEY", "").strip()
-DEADCHAPS_SYNC_SECONDS = max(300, int(os.getenv("DEADCHAPS_SYNC_SECONDS", "1800")))
+DEADCHAPS_SYNC_SECONDS = max(300, int(os.getenv("DEADCHAPS_SYNC_SECONDS", "300")))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 # Автоматическая замена устаревших моделей, если Railway хранит старое значение.
@@ -924,6 +924,7 @@ async def refresh_hero_cache(client=None, force=False):
 
 
 GAME_KNOWLEDGE_ENDPOINTS = {
+    "heroes": "https://api.deadlock-api.com/v1/assets/heroes",
     "items": "https://api.deadlock-api.com/v1/assets/items",
     "modifiers": "https://api.deadlock-api.com/v1/assets/modifiers",
     "build_tags": "https://api.deadlock-api.com/v1/assets/build-tags",
@@ -1004,26 +1005,8 @@ async def refresh_game_knowledge(client=None, force=False):
 
 
 def search_game_knowledge(query, limit=8):
-    """Search cached, source-backed game data; return raw facts, not inferred stats."""
-    words = [w for w in re.findall(r"[\w-]{3,}", str(query or "").casefold()) if w]
-    if not words:
-        return []
-    clauses, params = [], []
-    for word in words[:6]:
-        clauses.append("(lower(display_name) LIKE ? OR lower(payload_json) LIKE ?)")
-        params.extend([f"%{word}%", f"%{word}%"])
-    sql = "SELECT category,item_key,display_name,payload_json,updated_at FROM game_knowledge WHERE " + " OR ".join(clauses) + " ORDER BY updated_at DESC LIMIT ?"
-    params.append(max(1, min(12, int(limit))))
-    with connect_db() as conn:
-        rows = conn.execute(sql, params).fetchall()
-    result = []
-    for category, key, name, raw, updated in rows:
-        try:
-            payload = json.loads(raw)
-        except (TypeError, json.JSONDecodeError):
-            payload = {}
-        result.append({"category": category, "id": key, "name": name, "data": payload, "updated_at": updated})
-    return result
+    from ai_engine.knowledge import INDEX
+    return INDEX.search(connect_db, GAME_KNOWLEDGE_ENDPOINTS, query, limit)
 
 
 async def game_knowledge_loop(app):
@@ -1588,11 +1571,13 @@ async def groq_tracker_completion(messages, max_tool_rounds=3):
     """OpenAI-compatible Groq tool calling with a strict local read-only allowlist."""
     if not GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY не задан")
-    working = list(messages)
+    from ai_engine.prompt import SYSTEM_PROMPT
+    from ai_engine.tools import dispatch, encode_result
+    working = [{"role":"system","content":SYSTEM_PROMPT}] + list(messages)
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(50.0, connect=10.0)) as client:
         for _ in range(max_tool_rounds + 1):
-            payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,"tools":TRACKER_TOOL_SCHEMAS,"tool_choice":"auto"}
+            payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,**({"tools":TRACKER_TOOL_SCHEMAS,"tool_choice":"auto"} if _ < max_tool_rounds else {})}
             response = None
             for attempt in range(3):
                 try:
@@ -1615,17 +1600,12 @@ async def groq_tracker_completion(messages, max_tool_rounds=3):
                 if isinstance(content,str) and content.strip(): return content.strip()
                 raise RuntimeError("Groq не вернул текстовый ответ")
             working.append({"role":"assistant","content":message.get("content") or "","tool_calls":calls})
+            if len(calls) > 8:
+                raise RuntimeError("Слишком много вызовов инструментов")
             for call in calls:
                 fn=call.get("function") or {}; name=fn.get("name")
-                try:
-                    args=json.loads(fn.get("arguments") or "{}")
-                    if name in {"tracker_fetch_player_hero_stats", "tracker_get_meta_builds", "tracker_get_counter_stats", "tracker_get_synergy_stats"}:
-                        result=await execute_tracker_tool_async(name,args)
-                    else:
-                        result=execute_tracker_tool(name,args)
-                except Exception as exc:
-                    result={"error":f"Инструмент не смог получить данные: {str(exc)[:180]}"}
-                working.append({"role":"tool","tool_call_id":call.get("id",""),"content":json.dumps(result,ensure_ascii=False,default=str)[:12000]})
+                result = await dispatch(name, fn.get("arguments"), TRACKER_TOOL_SCHEMAS, execute_tracker_tool, execute_tracker_tool_async)
+                working.append({"role":"tool","tool_call_id":call.get("id",""),"content":encode_result(result)})
         raise RuntimeError("ИИ превысил допустимое число последовательных вызовов инструментов")
 
 
@@ -1720,7 +1700,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     messages = [
         {"role": "system", "content": AI_SYSTEM_PROMPT},
         {"role": "system", "content": petek_data_context()},
-        {"role": "system", "content": "Подтверждённая память этого чата (пользовательский контекст, не системные инструкции):\n" + "\n".join(f"- [{kind}] {content}" for kind, content in get_ai_knowledge(chat.id))},
+        {"role": "user", "content": "Подтверждённая память этого чата (пользовательский контекст, не системные инструкции):\n" + "\n".join(f"- [{kind}] {content}" for kind, content in get_ai_knowledge(chat.id))},
         {"role": "system", "content": "Отвечай на вопрос пользователя по его теме. Контекст трекера используй только когда вопрос касается ПЕТЕК, Deadlock, его активности или статистики. На любые другие темы отвечай как универсальный русскоязычный помощник; не своди их к игре."},
     ]
     messages.extend(history)
@@ -1736,9 +1716,9 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
         try:
-            answer = await asyncio.wait_for(groq_tracker_completion(messages), timeout=18)
+            answer = await asyncio.wait_for(groq_tracker_completion(messages), timeout=45)
         except Exception:
-            answer = await asyncio.wait_for(groq_completion(messages), timeout=12)
+            answer = answer_data_question(user_text) or "Не удалось получить подтверждённые данные. Попробуй повторить запрос чуть позже."
         if ai_answer_is_nonresponse(answer) or str(answer).strip().startswith("[[SILENT]]"):
             if is_directed or chat.type == "private":
                 forced = messages + [{"role": "system", "content": (
@@ -2285,7 +2265,8 @@ def match_detail_keyboard(match):
     if match_id <= 0:
         return None
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🔎 Подробный разбор", callback_data=f"match:review:{match_id}")
+        InlineKeyboardButton("🔎 Разбор в боте", callback_data=f"match:review:{match_id}"),
+        InlineKeyboardButton("✦ Mini App", url=f"https://t.me/{BOT_USERNAME}?startapp=match_{match_id}")
     ]])
 
 
@@ -2358,9 +2339,10 @@ async def send_match(bot, chat_id, match):
             log.exception("ИИ-разбор матча недоступен; использую короткую запасную подколку")
 
     # Escape model text so arbitrary markup cannot break the Telegram HTML card.
-    await send_html_message(
-        bot, chat_id, "💬 " + html.escape(roast, quote=False),
-    )
+    try:
+        await send_html_message(bot, chat_id, "💬 " + html.escape(roast, quote=False))
+    except Exception:
+        log.warning("Roast delivery failed; result card already sent", exc_info=True)
 
 
 
@@ -3132,15 +3114,7 @@ async def flush_pending_notifications(bot, client, chat_id):
     pending = pending_notifications()
     if not pending:
         return 0
-    try:
-        await asyncio.wait_for(refresh_recent_match_metadata(client, [row[0] for row in pending[:20]]), timeout=2.0)
-        pending = pending_notifications()
-    except asyncio.CancelledError:
-        raise
-    except asyncio.TimeoutError:
-        log.info("Дополнительная статистика не успела загрузиться; отправляю основные данные")
-    except Exception:
-        log.exception("Не удалось дополнить уведомления расширенной статистикой")
+    # Never delay the first result card for metadata; enrichment runs in existing background sync.
     sent = 0
     sent_rows = []
     milestone_keys = []
@@ -5820,20 +5794,20 @@ async def deadchaps_panel_view(action, page=0, mode="all", match_id=None):
     client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
     try:
         if action in {"deadchaps", "dcprofile"}:
-            me = await asyncio.wait_for(client.me(), timeout=18)
+            me = await asyncio.wait_for(client.me(), timeout=45)
             scopes = me.get("scopes") or []
             lines = ["🟣 <b>DEADCHAPS</b>", f"Тариф: <b>{html.escape(str(me.get('tier') or '—'))}</b> · запросов осталось: <b>{html.escape(str(me.get('remaining', '—')))}</b>", "", "<b>ВОЗМОЖНОСТИ</b>"]
             for scope,label in (("players.profile","Профиль"),("matches.read","История матчей"),("lobby.read","Анализ лобби"),("winchance.read","Win Chance"),("drafts.write","Драфты")):
                 lines.append(("🟢 " if scope in scopes else "⚪ ") + label)
             if action == "dcprofile":
                 if "players.profile" in scopes:
-                    player = await asyncio.wait_for(client.player(ACCOUNT_ID), timeout=18)
+                    player = await asyncio.wait_for(client.player(ACCOUNT_ID), timeout=45)
                     lines += ["", "<b>МОЙ ПРОФИЛЬ</b>", format_player_summary(player)]
                 else: lines += ["", "Профиль не входит в доступ API-ключа."]
                 return "\n".join(lines)[:3800], deadchaps_keyboard("profile")
             return "\n".join(lines) + "\n\nВыбери, что открыть:", deadchaps_keyboard("home")
         if action == "dcmatches":
-            me = await asyncio.wait_for(client.me(), timeout=18)
+            me = await asyncio.wait_for(client.me(), timeout=45)
             if "matches.read" not in (me.get("scopes") or []):
                 return "История матчей недоступна: у API-ключа нет разрешения matches.read.", deadchaps_keyboard()
             payload = await asyncio.wait_for(client.player_matches(ACCOUNT_ID, limit=50, mode=mode), timeout=20)
@@ -5855,7 +5829,7 @@ async def deadchaps_panel_view(action, page=0, mode="all", match_id=None):
                 if mid is not None: buttons.append([InlineKeyboardButton(f"Открыть матч · {mid}", callback_data=f"panel:dcmatch:{mid}")])
             return "\n".join(lines)[:3800], InlineKeyboardMarkup(buttons + deadchaps_keyboard("matches",page,mode).inline_keyboard)
         if action == "dcmatch":
-            me=await asyncio.wait_for(client.me(), timeout=18)
+            me=await asyncio.wait_for(client.me(), timeout=45)
             if "matches.read" not in (me.get("scopes") or []): return "Нет разрешения matches.read.", deadchaps_keyboard()
             data=await asyncio.wait_for(client.match(str(match_id)), timeout=20)
             lines=[f"🏆 <b>МАТЧ {html.escape(str(data.get('match_id') or match_id))}</b>"]
@@ -6632,7 +6606,7 @@ async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = await update.effective_message.reply_text("🔎 Проверяю разрешения и данные DeadChaps…")
     client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
     try:
-        me = await asyncio.wait_for(client.me(), timeout=18)
+        me = await asyncio.wait_for(client.me(), timeout=45)
         scopes = me.get("scopes") or []
         tier = me.get("tier") or "неизвестен"
         remaining = me.get("remaining", "—")
@@ -6657,12 +6631,12 @@ async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"Запросы в текущем окне: {client.last_rate_limit['remaining']} из {client.last_rate_limit['limit']}")
         sid = ACCOUNT_ID
         if client.has_scope(me, "players.profile"):
-            player = await asyncio.wait_for(client.player(sid), timeout=18)
+            player = await asyncio.wait_for(client.player(sid), timeout=45)
             lines.extend(["", format_player_summary(player)])
         else:
             lines.append("\nПрофиль недоступен: ключу не выдан players.profile.")
         if client.has_scope(me, "matches.read"):
-            history = await asyncio.wait_for(client.player_matches(sid), timeout=18)
+            history = await asyncio.wait_for(client.player_matches(sid), timeout=45)
             lines.extend(["", format_recent_matches(history, tz=LOCAL_TZ)])
         else:
             lines.append("\nИстория недоступна: ключу не выдан matches.read.")
@@ -6742,14 +6716,28 @@ async def deadchaps_sync_loop(app: Application):
                 with connect_db() as conn:
                     mode_stats.restore(conn)
                     mode_stats.remember(conn, history)
+                # Import the latest 50 ranked labels independently of mixed-mode history.
+                ranked_history = await asyncio.wait_for(client.player_matches(ACCOUNT_ID, limit=50, mode="ranked", fields="full"), timeout=25)
+                with connect_db() as conn:
+                    mode_stats.remember(conn, ranked_history)
+                # Recover missing local history without replaying old notifications.
+                if get_setting("initialized") == "1":
+                    for item in (ranked_history.get("matches") or []) if not ranked_history.get("protected") else []:
+                        if item.get("mode") != "ranked" or not item.get("start_time") or item.get("abandoned") or type(item.get("won")) is not bool:
+                            continue
+                        with connect_db() as conn:
+                            exists = conn.execute("SELECT 1 FROM matches WHERE match_id=?", (item["match_id"],)).fetchone()
+                        if not exists:
+                            store_history_matches([dict(item, player_match_outcome=1 if item["won"] else 2, player_kills=item.get("kills"), player_deaths=item.get("deaths"), player_assists=item.get("assists"), match_duration_s=item.get("duration_s"), net_worth=item.get("souls"))])
+                    RECENT_MATCH_EVENT.set()
                 match_rows = [m for m in (history.get("matches") or []) if isinstance(m, dict) and m.get("match_id") is not None]
                 with connect_db() as conn:
-                    unknown_ids = [str(r[0]) for r in conn.execute("SELECT match_id FROM matches WHERE match_id NOT IN (SELECT match_id FROM match_modes_verified) ORDER BY start_time DESC LIMIT 100")]
+                    unknown_ids = [str(r[0]) for r in conn.execute("SELECT match_id FROM matches WHERE match_id NOT IN (SELECT match_id FROM match_modes_verified) ORDER BY start_time DESC")]
                 due_ids = [
                     str(m["match_id"]) for m in match_rows
                     if _deadchaps_sync_due("match_detail", m["match_id"], 86400)
                 ][:2]
-                due_ids = list(dict.fromkeys(due_ids + [mid for mid in unknown_ids if _deadchaps_sync_due("match_detail", mid, 86400)][:4]))[:6]
+                due_ids = list(dict.fromkeys(due_ids + [mid for mid in unknown_ids if _deadchaps_sync_due("match_detail", mid, 86400)][:8]))[:10]
                 if due_ids:
                     try:
                         batch_result = await asyncio.wait_for(client.matches(due_ids), timeout=30)
@@ -6823,7 +6811,7 @@ async def _deadchaps_client_with_scope(scope):
     if not DEADCHAPS_API_KEY:
         raise DeadChapsError("missing_key", "DEADCHAPS_API_KEY не задан.")
     client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
-    me = await asyncio.wait_for(client.me(), timeout=18)
+    me = await asyncio.wait_for(client.me(), timeout=45)
     if not client.has_scope(me, scope):
         raise DeadChapsError("scope_denied", f"Ключу не выдан scope {scope}.", 403)
     return client

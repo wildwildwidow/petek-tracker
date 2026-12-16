@@ -90,3 +90,27 @@ async def test_group_entry(monkeypatch):
     ctx=SimpleNamespace(application=SimpleNamespace(bot_data={'miniapp_runner':True}),bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username='TrackerBot'))))
     await command(update,ctx)
     assert reply.call_args.kwargs['reply_markup'].inline_keyboard[0][0].url=='https://t.me/TrackerBot?startapp'
+
+def test_match_context_and_link(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace
+    from miniapp import match_context,main_link
+    from aiohttp.web import HTTPNotFound
+    def connect(): return sqlite3.connect(tmp_path/'matches.db')
+    with connect() as c:
+        c.execute('CREATE TABLE matches(match_id INTEGER PRIMARY KEY,start_time INTEGER,outcome INTEGER,kills INTEGER,deaths INTEGER,assists INTEGER,hero_id INTEGER,duration INTEGER,net_worth INTEGER)')
+        c.execute('INSERT INTO matches VALUES(42,1000,1,3,4,5,6,700,800)')
+    b=SimpleNamespace(connect_db=connect,hero_name=str)
+    assert match_context(b,'42')['base']['kills']==3
+    with pytest.raises(HTTPNotFound): match_context(b,'43')
+    assert main_link('TrackerBot',42)=='https://t.me/TrackerBot?startapp=match_42'
+
+def test_browser_auth():
+    from miniapp import authenticate_browser
+    d={'id':'123','auth_date':'1000','first_name':'Test'}
+    d['hash']=hmac.new(hashlib.sha256(b'token').digest(),'\n'.join(f'{k}={v}' for k,v in sorted(d.items())).encode(),hashlib.sha256).hexdigest()
+    raw=urlencode(d)
+    assert authenticate_browser(raw,'token',1001)==123
+    with pytest.raises(ValueError): authenticate_browser(raw,'wrong',1001)
+    with pytest.raises(ValueError): authenticate_browser(raw,'token',5000)
+    with pytest.raises(ValueError): authenticate_browser(raw+'&id=456','token',1001)

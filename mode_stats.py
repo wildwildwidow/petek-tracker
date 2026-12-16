@@ -27,10 +27,18 @@ def restore(conn):
     import json
     ensure(conn)
     conn.execute('CREATE TABLE IF NOT EXISTS match_mode_migration (done INTEGER PRIMARY KEY)')
-    if conn.execute('SELECT 1 FROM match_mode_migration').fetchone(): return
+    if conn.execute('SELECT 1 FROM match_mode_migration WHERE done=2').fetchone(): return
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deadchaps_api_snapshots'").fetchone(): return
-    for (raw,) in conn.execute("SELECT payload_json FROM deadchaps_api_snapshots WHERE endpoint LIKE '/players/%/matches' ORDER BY saved_at ASC"):
+    for (raw,) in conn.execute("SELECT payload_json FROM deadchaps_api_snapshots WHERE endpoint LIKE '/players/%/matches' OR endpoint='/matches' ORDER BY saved_at ASC"):
         try: payload=json.loads(raw)
         except (ValueError,TypeError): continue
         if isinstance(payload,dict): remember(conn,payload)
-    conn.execute('INSERT OR IGNORE INTO match_mode_migration VALUES (1)')
+    conn.execute('INSERT OR IGNORE INTO match_mode_migration VALUES (2)')
+
+def coverage(conn):
+    ensure(conn)
+    counts={k:0 for k in MODES}
+    for mode,n in conn.execute("SELECT COALESCE(v.mode,'unknown'),COUNT(*) FROM matches m LEFT JOIN match_modes_verified v ON v.match_id=m.match_id GROUP BY 1"):
+        counts[mode]=n
+        counts['all']+=n
+    return counts

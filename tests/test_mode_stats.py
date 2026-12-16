@@ -10,3 +10,15 @@ def test_modes_are_exclusive():
             sql,args=mode_stats.condition(mode)
             assert c.execute('SELECT match_id FROM matches WHERE '+sql,args).fetchall()==[(expected,)]
         assert mode_stats.remember(c,{'protected':True,'matches':[{'match_id':3,'mode':'ranked'}]})==0
+
+def test_restore_batch_and_coverage():
+    import json
+    with sqlite3.connect(':memory:') as c:
+        c.execute('CREATE TABLE matches(match_id INTEGER)')
+        c.executemany('INSERT INTO matches VALUES (?)',[(1,),(2,),(3,)])
+        c.execute('CREATE TABLE deadchaps_api_snapshots(endpoint TEXT,payload_json TEXT,saved_at INTEGER)')
+        c.execute('CREATE TABLE match_mode_migration(done INTEGER PRIMARY KEY)')
+        c.execute('INSERT INTO match_mode_migration VALUES (1)')
+        c.execute('INSERT INTO deadchaps_api_snapshots VALUES (?,?,?)',('/matches',json.dumps({'matches':[{'match_id':1,'mode':'ranked'},{'match_id':2,'mode':'unranked'}]}),1))
+        mode_stats.restore(c)
+        assert mode_stats.coverage(c)=={'ranked':1,'unranked':1,'brawl':0,'customs':0,'unknown':1,'all':3}
