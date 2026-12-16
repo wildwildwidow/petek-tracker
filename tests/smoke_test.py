@@ -683,9 +683,13 @@ async def test_ai_deep_link_welcome():
     try:
         chat = SimpleNamespace(id=777, type="private")
         context = SimpleNamespace(args=["ai"], bot=DMBot())
-        update = SimpleNamespace(effective_chat=chat)
+        async def reply_text(text, **kwargs): calls.append({"text": text, **kwargs})
+        update = SimpleNamespace(effective_chat=chat, effective_message=SimpleNamespace(reply_text=reply_text))
         await bot.cmd_start(update, context)
-        assert calls[0] == "panel" and calls[1]["chat_id"] == 777
+        assert "PETEK TRACKER" in calls[0]["text"] and calls[1]["chat_id"] == 777
+        context.args = []
+        await bot.cmd_start(update, context)
+        assert "PETEK TRACKER" in calls[2]["text"]
         assert "ИИ на связи" in calls[1]["text"]
     finally:
         bot.cmd_panel = old_panel

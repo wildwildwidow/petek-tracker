@@ -62,6 +62,9 @@ async def test_http_server(monkeypatch,tmp_path):
     with connect() as c:
         c.execute('CREATE TABLE matches(match_id INTEGER PRIMARY KEY,start_time INTEGER,outcome INTEGER,kills INTEGER,deaths INTEGER,assists INTEGER,hero_id INTEGER,duration INTEGER,net_worth INTEGER)')
     b=SimpleNamespace(BOT_TOKEN='token',BOT_VERSION='7.1',log=logging.getLogger('test'),connect_db=connect,DB_PATH=str(db),ACCOUNT_ID=1,hero_name=str,current_activity_snapshot=lambda:{},get_setting=lambda k:None)
+    b.execute_tracker_tool=lambda *args: []
+    b.AI_SYSTEM_PROMPT='test'
+    b.groq_tracker_completion=AsyncMock(return_value='Ответ тестовой модели')
     import telegram
     monkeypatch.setattr(telegram,'MenuButtonWebApp',lambda **kw:kw,raising=False)
     monkeypatch.setattr(telegram,'WebAppInfo',lambda url:url,raising=False)
@@ -79,6 +82,8 @@ async def test_http_server(monkeypatch,tmp_path):
                 assert r.status==200
             async with session.get(base+'/api/dashboard') as r:
                 assert r.status==200 and (await r.json())['stats']['games']==0
+            async with session.post(base+'/api/chat',json={'text':'Привет','persona':'adaptive'}) as r:
+                assert r.status==200 and (await r.json())['answer']=='Ответ тестовой модели'
             async with session.post(base+'/api/preferences',json={'daily':False}) as r:
                 assert r.status==403
             async with session.get(base+'/api/dashboard',headers={'X-Telegram-Init-Data':'invalid'}) as r:

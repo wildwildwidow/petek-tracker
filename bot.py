@@ -38,7 +38,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "9.3 Web Experience"
+BOT_VERSION = "9.7 AI Stability"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -665,7 +665,7 @@ async def groq_completion(messages, temperature=0.85):
                         delay = min(8.0, max(1.0, float(retry_after))) if retry_after else (1.5 * (attempt + 1))
                     except (TypeError, ValueError):
                         delay = 1.5 * (attempt + 1)
-                    last_error = RuntimeError(f"Groq временно недоступен (HTTP {response.status_code})")
+                    last_error = httpx.HTTPStatusError("Groq temporarily unavailable", request=response.request, response=response)
                     if attempt < 2:
                         await asyncio.sleep(delay)
                         continue
@@ -1573,12 +1573,14 @@ async def groq_tracker_completion(messages, max_tool_rounds=3, public=False):
         raise RuntimeError("GROQ_API_KEY не задан")
     from ai_engine.prompt import SYSTEM_PROMPT
     from ai_engine.tools import dispatch, encode_result
-    working = [{"role":"system","content":SYSTEM_PROMPT}] + list(messages)
-    schemas = [t for t in TRACKER_TOOL_SCHEMAS if not public or t["function"]["name"] in {"tracker_mode_stats","tracker_search_game_knowledge","tracker_get_hero_stats","tracker_get_meta_builds","tracker_get_counter_stats","tracker_get_synergy_stats"}]
+    working = [{"role":"system","content":SYSTEM_PROMPT + "\n" + "\n".join(m["content"] for m in messages if m.get("role")=="system")}] + [m for m in messages if m.get("role")!="system"]
+    schemas = [t for t in TRACKER_TOOL_SCHEMAS if not public or t["function"]["name"] in {"tracker_mode_stats","tracker_search_game_knowledge","tracker_get_hero_stats","tracker_get_meta_builds","tracker_get_counter_stats","tracker_get_synergy_stats","tracker_get_recent_matches","tracker_get_match_details","tracker_compare_matches"}]
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(50.0, connect=10.0)) as client:
         for _ in range(max_tool_rounds + 1):
             payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,**({"tools":schemas,"tool_choice":"auto"} if _ < max_tool_rounds else {})}
+            if GROQ_MODEL.startswith("openai/gpt-oss"):
+                payload.update(reasoning_effort="low", reasoning_format="hidden")
             response = None
             for attempt in range(3):
                 try:
@@ -1588,6 +1590,9 @@ async def groq_tracker_completion(messages, max_tool_rounds=3, public=False):
                         try: delay=min(8.0,max(1.0,float(retry_after))) if retry_after else 1.5*(attempt+1)
                         except (TypeError,ValueError): delay=1.5*(attempt+1)
                         await asyncio.sleep(delay)
+                        continue
+                    if response.status_code == 400 and attempt == 0 and "tools" in payload:
+                        payload["temperature"] = 0.1
                         continue
                     response.raise_for_status()
                     break
@@ -3943,11 +3948,15 @@ def format_day_report(facts, kind, slot_label, previous_facts=None, generated_at
     }
     title = kind_titles.get(kind, "СТАТИСТИКА")
     lines = [
-        f"🗓 <b>{title} · {stamp} · {slot_label} ({html.escape(REPORT_TIMEZONE_NAME)})</b>",
+        f"🗓 <b>{title} · {stamp}</b>",
+        f"<i>{slot_label} · {html.escape(REPORT_TIMEZONE_NAME)}</i>",
         f"<i>Сформировано: {html.escape(generated_at or facts.get('generated_at') or '')}</i>",
         "",
-        f"Матчей: <b>{facts['total']}</b> · 🏆 <b>{facts['wins']}</b> · 💀 <b>{facts['losses']}</b>",
+        "<b>🎮 Результаты</b>",
+        f"Матчей: <b>{facts['total']}</b> · 🏆 {facts['wins']} · 💀 {facts['losses']}",
         f"Винрейт: <b>{facts['winrate']:.1f}%</b>",
+        "",
+        "<b>⚔️ Игровые показатели</b>",
         f"Средний K/D/A: <b>{facts['avg_k']:.1f} / {facts['avg_d']:.1f} / {facts['avg_a']:.1f}</b>",
         f"Суммарный K/D/A: {facts['kills']} / {facts['deaths']} / {facts['assists']}",
     ]
@@ -4019,7 +4028,7 @@ def format_day_report(facts, kind, slot_label, previous_facts=None, generated_at
 
     comment = facts.get("ai_comment") or ""
     if comment:
-        lines.extend(["", "💬 " + html.escape(comment)])
+        lines.extend(["", "<b>💬 Мнение ИИ</b>", html.escape(comment)])
     lines.extend(["", "<i>Отчёт построен только по сохранённым матчам за календарный день в указанной зоне. "
                        "Недоступные показатели не подменяются нулями.</i>"])
     return "\n".join(lines)
@@ -4362,7 +4371,7 @@ async def process_report_deliveries(app, now_ts=None):
         if not text:
             text = "В сохранённой истории пока нет подтверждённых результатов. Это не означает, что матчей точно не было: синхронизация API могла задержаться."
         try:
-            await send_html_message(app.bot, int(chat_id), text)
+            await send_html_message(app.bot, int(chat_id), text, reply_markup=panel_keyboard())
             finish_report_delivery(delivery_id, True)
             record_source_result("telegram", True)
             sent += 1
@@ -5609,7 +5618,7 @@ def panel_keyboard(active="home"):
 
 def panel_home_text():
     current = render_activity_summary(current_activity_snapshot()) or "Нет подтверждённой активности."
-    return ("<b>✦ PETEK TRACKER 9.3</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
+    return ("<b>✦ PETEK TRACKER 9.6</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
             + html.escape(current[:350]) + "\n\nМатчи, Ranked, аналитика и прожарки — в приложении. "
             "ИИ также доступен через личный диалог.\n")
 
@@ -6064,7 +6073,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         import miniapp
         await miniapp.command(update, context)
         return
-    await cmd_panel(update, context)
+    # /start must reply even when the pinned panel is unchanged.
+    await update.effective_message.reply_text(
+        "<b>✦ PETEK TRACKER</b>\n\nСледи за играми Петька, смотри статистику и спрашивай ИИ.\nСайт доступен без регистрации.",
+        parse_mode="HTML", reply_markup=panel_keyboard())
     if context.args and context.args[0].lower() == "ai" and update.effective_chat and update.effective_chat.type == "private":
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
@@ -6130,10 +6142,10 @@ async def cmd_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status = exc.response.status_code if exc.response else "?"
         detail = (exc.response.text if exc.response else str(exc))[:700]
         log.exception("/ai: ошибка Groq HTTP %s", status)
-        await message.reply_text(f"❌ Groq вернул HTTP {status}. Причина: {detail[:500]}")
+        await message.reply_text(f"❌ ИИ временно недоступен (HTTP {status}). Попробуй позже.")
     except Exception as exc:
         log.exception("/ai: проверка соединения не удалась")
-        await message.reply_text(f"❌ ИИ не отвечает: {str(exc)[:500]}")
+        await message.reply_text("❌ ИИ временно недоступен. Попробуй позже.")
 
 
 async def cmd_forgetai(update: Update, context: ContextTypes.DEFAULT_TYPE):
