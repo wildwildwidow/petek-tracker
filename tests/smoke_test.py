@@ -6,6 +6,7 @@ import sqlite3
 import importlib.util
 import sys
 import types
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,6 +42,13 @@ bot = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = bot
 spec.loader.exec_module(bot)
 REAL_SYNC_OBSERVED_ACTIVITY_SESSIONS = bot.sync_observed_activity_sessions
+REAL_CURRENT_ACTIVITY_SNAPSHOT = bot.current_activity_snapshot
+
+
+@pytest.fixture(autouse=True)
+def restore_monkeypatched_activity_snapshot():
+    yield
+    bot.current_activity_snapshot = REAL_CURRENT_ACTIVITY_SNAPSHOT
 
 class FakeMessage:
     def __init__(self, text, chat, user):
@@ -161,7 +169,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Убийства + ассисты: изменение" in comparative_review
     assert "\\n" not in comparative_review, "Review must contain real line breaks, not literal backslash-n"
     assert "\n" in comparative_review, "Review should be formatted into readable lines"
-    assert "Средние Souls / net worth" in comparative_review
+    assert "Средний финальный Net Worth" in comparative_review
 
     class _MetadataResponse:
         status_code = 200
@@ -191,7 +199,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Урон по героям" in enriched_review
     assert "Полученный урон по героям" in enriched_review
     assert "Средний урон по героям в минуту" in enriched_review
-    assert "Средний net worth в минуту" in enriched_review
+    assert "Средний net worth в минуту" not in enriched_review
     # A later partial metadata response merges with, rather than deletes, earlier facts.
     with bot.connect_db() as conn:
         conn.execute("UPDATE matches SET metadata_checked_at=0 WHERE match_id=?", (987654321,))
@@ -263,7 +271,7 @@ with tempfile.TemporaryDirectory() as tmp:
                       "player_kills": 1, "player_deaths": 4, "player_assists": 0,
                       "match_duration_s": 1200, "net_worth": 0, "last_hits": 0, "denies": 0, "hero_level": 0})
     empty_review = bot.match_review_text()
-    assert "Средние Souls / net worth" not in empty_review
+    assert "Средний финальный Net Worth" not in empty_review
     assert "Средние last hits" not in empty_review and "Средние denies" not in empty_review
     bot.DB_PATH = previous_db_path
 
@@ -482,7 +490,7 @@ async def test_group_routing():
     async def fake_groq(messages, temperature=0.85):
         calls.append(messages)
         return "ПЕТЕК, я на связи."
-    bot.groq_completion = fake_groq
+    bot.groq_tracker_completion = fake_groq
     async def fake_reply(message, answer, telegram_bot):
         await message.reply_text(answer)
     bot.reply_formatted = fake_reply
@@ -516,7 +524,7 @@ async def test_ai_no_response_fallback():
     async def empty_groq(messages, temperature=0.85):
         calls.append(messages)
         return "(No response)"
-    bot.groq_completion = empty_groq
+    bot.groq_tracker_completion = empty_groq
     async def fake_reply(message, answer, telegram_bot):
         await message.reply_text(answer)
     bot.reply_formatted = fake_reply

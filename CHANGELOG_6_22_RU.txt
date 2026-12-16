@@ -1,0 +1,93 @@
+PETEK TRACKER 6.22 PREMIUM — CHANGELOG
+======================================
+
+ОСНОВА И СОХРАННОСТЬ
+--------------------
+- Сохранена монолитная архитектура 6.21 и текущие обработчики.
+- Не менялись BOT_TOKEN, DEADLOCK_ACCOUNT_ID, STEAM_ID64, DISCORD_USER_ID,
+  DATABASE_PATH, названия уже существующих переменных и текущая схема запуска.
+- История матчей, AI-история, настройки, очередь отчётов и очередь уведомлений
+  остаются в прежней SQLite-базе.
+- SCHEMA_VERSION: 5. Миграция аддитивная; backup создаётся до DDL-изменений.
+
+AI / TOOL CALLING
+-----------------
+- Добавлен Groq tool-calling цикл с ограничением количества раундов, обработкой
+  аргументов JSON и повторными попытками при 429/5xx/network timeout.
+- Добавлен строгий allowlist read-only инструментов:
+  tracker_get_presence, tracker_get_recent_matches, tracker_get_match_details,
+  tracker_get_daily_stats, tracker_compare_matches, tracker_get_sessions,
+  tracker_get_health, tracker_search_game_knowledge, tracker_get_hero_stats,
+  tracker_get_presence_history, tracker_get_notification_status,
+  tracker_fetch_player_hero_stats, tracker_get_meta_builds,
+  tracker_get_counter_stats, tracker_get_synergy_stats.
+- Нет произвольного выполнения кода, SQL или действий записи через AI tools.
+- Данные матча и числовые показатели возвращаются из SQLite/API; AI только
+  интерпретирует полученные факты.
+
+DEADLOCK KNOWLEDGE
+------------------
+- Добавлена таблица game_knowledge(category,item_key,display_name,payload_json,
+  client_version,updated_at).
+- Фоновая загрузка официальных assets: heroes, items (включая abilities,
+  weapons и upgrades), modifiers, build tags, NPC units, map, generic data,
+  client versions и v2 patch feed.
+- Независимая свежесть по категориям: ошибка одного endpoint не блокирует
+  обновление остальных и не удаляет последний успешный кэш.
+- Player hero stats запрашиваются через /v1/players/hero-stats; кэш TTL 1 час.
+- Meta builds: /v1/analytics/hero-build-stats; подробности: /v1/builds/{hero_id}/{build_id}.
+- Контрпики и синергии: /v1/analytics/hero-counter-stats и hero-synergy-stats.
+- Deadlock API GET использует ограниченные повторы при 429/503/504 и Retry-After.
+- Неизвестный hero_id не угадывается; отображается как неизвестный ID.
+- Поясняется, что hero_build_id фиксирует стартовый билд, а не весь порядок покупок.
+
+TELEGRAM / MATCHES
+------------------
+- История матчей отображает по 10 записей на страницу.
+- Фильтры: день, неделя, месяц, всё время, герой, победа/поражение.
+- Для каждой строки есть кнопка подробного разбора и фильтра по герою.
+- Разбор матча редактирует исходное сообщение и имеет возврат к списку.
+- /matches принимает номер страницы.
+- Добавлена кнопка «Скрыть» только для временных Presence-уведомлений.
+- Матчевые карточки, отчёты и обычные сообщения не удаляются.
+- Меню команд Telegram расширено.
+- Панель группы автоматически создаётся при старте, если group_chat_id есть,
+  а ID панели ещё не сохранён.
+- /reportnow в группе сразу пытается обработать очередь, а не только ждёт scheduler.
+
+DISCORD
+-------
+- Исправлен механизм Presence: используется реальный discord.py on_presence_update
+  и корректные intents.members / intents.presences / intents.voice_states.
+- Удалена несуществующая схема обработки on_raw_presence_update.
+- Добавлена таблица presence_events с дедупликацией фактических изменений.
+- AI может читать последнюю историю статусов и последнее подтверждённое появление.
+- Добавлены камера и screen share; custom status сохраняется, listening/music
+  activity исключена, чтобы не вводить сбор музыки.
+- Gateway disconnect не порождает ложное offline-событие.
+- Offline/Invisible трактуются как потенциально неразличимые.
+
+ОТЧЁТЫ / НАДЁЖНОСТЬ
+-------------------
+- Сохранены расписание Europe/Moscow, durable queue, retry/backoff, recovery,
+  idempotent report_key и fallback при медленном AI.
+- Пустая история даёт честное пояснение о возможной задержке API.
+- /reports показывает статусы и ошибки очереди.
+
+ТЕСТИРОВАНИЕ
+------------
+- Сохранены тестовые файлы 6.21.
+- Добавлены проверки game_knowledge cache, tool allowlist/roundtrip, player hero
+  stats endpoint, meta-build endpoint, match pagination, hero filter, Discord
+  presence journal, camera/screen share, notification diagnostics и match details.
+- python -m py_compile bot.py: PASS.
+- pytest -q: 11 passed.
+- python tests/smoke_test.py: PASS.
+- python tests/test_621.py: PASS.
+
+НЕ ПРОВЕРЯЛОСЬ НА PRODUCTION
+----------------------------
+Telegram Bot API, Discord Gateway, Steam Web API, Groq, Deadlock API live responses
+и Railway deployment не вызываются тестами. Для Discord нужны PRESENCE INTENT и
+SERVER MEMBERS INTENT в Developer Portal. Существующие ключи/переменные сохранены;
+никаких новых API-ключей для 6.22 не требуется.

@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.21"
+BOT_VERSION = "6.22 Premium"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -99,7 +99,7 @@ except ZoneInfoNotFoundError:
 # --- 6.21: отчёты, восстановление матчей, статусы источников -------------------
 # Отчёты всегда считаются по явно заданной зоне (по умолчанию Europe/Moscow),
 # а не по времени сервера Railway и не по локальной зоне машины.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
 REPORTS_ENABLED = os.getenv("REPORTS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
 REPORT_TIMEZONE_NAME = os.getenv("REPORT_TIMEZONE", "Europe/Moscow").strip() or "Europe/Moscow"
 try:
@@ -194,13 +194,14 @@ RELIABILITY_TABLES = (
     "milestone_log",
     "notice_log",
     "source_health",
+    "presence_events",
 )
 
 
 def _schema_needs_upgrade(conn):
     """Detect only additive changes; nothing here rewrites or drops existing data."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if not set(RELIABILITY_TABLES).issubset(tables):
+    if not set(RELIABILITY_TABLES).issubset(tables) or "hero_cache" not in tables or "game_knowledge" not in tables:
         return True
     if "matches" in tables and not set(RELIABILITY_COLUMNS).issubset(_table_columns(conn, "matches")):
         return True
@@ -246,10 +247,12 @@ def init_db():
                 upgrade_needed = _schema_needs_upgrade(probe)
             finally:
                 probe.close()
-        except sqlite3.Error:
-            log.exception("Не удалось проверить схему существующей базы; миграция будет выполнена без копии")
-    if upgrade_needed:
-        backup_database("schema")
+        except sqlite3.Error as exc:
+            log.exception("Не удалось проверить схему существующей базы; останавливаю запуск ради сохранности данных")
+            raise RuntimeError("Не удалось безопасно проверить SQLite перед миграцией; база не изменялась.") from exc
+    if upgrade_needed and Path(DB_PATH).is_file() and Path(DB_PATH).stat().st_size > 0:
+        if backup_database("schema") is None:
+            raise RuntimeError("Не удалось создать резервную копию SQLite перед миграцией; запуск остановлен без изменения базы.")
 
     with connect_db() as conn:
         conn.execute("""
@@ -381,6 +384,40 @@ def init_db():
                 error_count INTEGER NOT NULL DEFAULT 0
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS hero_cache (
+                hero_id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                raw_json TEXT,
+                updated_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS game_knowledge (
+                category TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                display_name TEXT,
+                payload_json TEXT NOT NULL,
+                client_version TEXT,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY(category, item_key)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_game_knowledge_name ON game_knowledge(category, display_name)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS presence_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                status TEXT,
+                activities_json TEXT NOT NULL DEFAULT '[]',
+                voice_channel TEXT,
+                self_stream INTEGER NOT NULL DEFAULT 0,
+                self_video INTEGER NOT NULL DEFAULT 0,
+                fingerprint TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_presence_events_created ON presence_events(created_at DESC)")
         conn.execute(
             "INSERT INTO settings(key,value) VALUES('schema_version',?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -441,7 +478,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, полноценный униве�
 
 
 # 6.21: тренерский режим добавляется к существующей личности, не заменяя её.
-AI_SYSTEM_PROMPT = AI_SYSTEM_PROMPT + AI_COACH_MODE
+AI_SYSTEM_PROMPT = AI_SYSTEM_PROMPT + AI_COACH_MODE + "\n\nИНСТРУМЕНТЫ ТРЕКЕРА: если пользователь спрашивает о текущем/последнем статусе ПЕТЕК, Discord, Steam, истории матчей, статистике за дату, сравнении матчей, игровых сессиях, истории присутствия Discord, статистике по героям, очереди уведомлений, актуальной личной статистике героев, мета-сборках, контрпиках и синергиях героя, здоровье источников или знаниях Deadlock — сначала используй соответствующий доступный инструмент. Не отвечай по памяти, если инструмент может получить актуальные данные. Инструменты только читают сохранённые данные и официальные Deadlock API/assets; они не меняют настройки и не отправляют уведомления. Если инструмент вернул пустой результат или ошибку, прямо сообщи об этом и не выдумывай факт. Для Deadlock механик и предметов используй кэшированные официальные данные, если они доступны; всегда обозначай версию/время обновления, когда оно присутствует." 
 
 
 def remember_group_sticker(chat_id, sticker):
@@ -706,6 +743,222 @@ def outcome_label(outcome):
     }.get(int(outcome or 0), "неизвестный результат")
 
 
+HERO_ASSETS_URL = "https://api.deadlock-api.com/v1/assets/heroes"
+HERO_CACHE_REFRESH_SECONDS = max(3600, int(os.getenv("HERO_CACHE_REFRESH_SECONDS", "21600")))
+
+
+def hero_name(hero_id):
+    """Return a cached official hero name; never guess unknown IDs."""
+    if hero_id in (None, "", 0, "0"):
+        return "не указан"
+    try:
+        with connect_db() as conn:
+            row = conn.execute("SELECT name FROM hero_cache WHERE hero_id=?", (int(hero_id),)).fetchone()
+        return str(row[0]) if row and row[0] else f"неизвестный герой (ID {int(hero_id)})"
+    except (TypeError, ValueError, sqlite3.Error):
+        return f"неизвестный герой (ID {hero_id})"
+
+
+def _hero_records(payload):
+    if isinstance(payload, dict):
+        for key in ("heroes", "data", "results"):
+            if isinstance(payload.get(key), list):
+                payload = payload[key]
+                break
+        else:
+            payload = list(payload.values())
+    if not isinstance(payload, list):
+        return []
+    records = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        hid = item.get("id", item.get("hero_id"))
+        name = item.get("name") or item.get("localized_name") or item.get("hero_name")
+        try:
+            hid = int(hid)
+        except (TypeError, ValueError):
+            continue
+        if name and str(name).strip():
+            records.append((hid, str(name).strip(), json.dumps(item, ensure_ascii=False)))
+    return records
+
+
+async def deadlock_api_get(client, url, params=None, attempts=3):
+    """GET with bounded Retry-After handling for Deadlock API load shedding."""
+    last_error = None
+    for attempt in range(max(1, int(attempts))):
+        try:
+            response = await client.get(url, params=params) if params is not None else await client.get(url)
+            status = int(getattr(response, "status_code", 200) or 200)
+            if status in {429, 503, 504} and attempt < attempts - 1:
+                retry_after = getattr(response, "headers", {}).get("retry-after") if getattr(response, "headers", None) else None
+                try: delay = min(30.0, max(1.0, float(retry_after))) if retry_after else 2.0 * (attempt + 1)
+                except (TypeError, ValueError): delay = 2.0 * (attempt + 1)
+                await asyncio.sleep(delay)
+                continue
+            response.raise_for_status()
+            return response
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            last_error = exc
+            if attempt >= attempts - 1:
+                raise
+            await asyncio.sleep(1.0 + attempt)
+    if last_error:
+        raise last_error
+    raise RuntimeError("Deadlock API не ответил после повторных попыток")
+
+
+async def refresh_hero_cache(client=None, force=False):
+    """Refresh official hero metadata; retain last successful cache on all failures."""
+    with connect_db() as conn:
+        row = conn.execute("SELECT MAX(updated_at) FROM hero_cache").fetchone()
+        last = int((row[0] if row else 0) or 0)
+    if not force and last and _utc_now() - last < HERO_CACHE_REFRESH_SECONDS:
+        return 0
+    own_client = client is None
+    if own_client:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0))
+    try:
+        response = await deadlock_api_get(client, HERO_ASSETS_URL)
+        records = _hero_records(response.json())
+        if not records:
+            raise ValueError("Deadlock API вернул пустой или неизвестный формат списка героев")
+        now = _utc_now()
+        with connect_db() as conn:
+            conn.executemany(
+                "INSERT INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(hero_id) DO UPDATE SET name=excluded.name,raw_json=excluded.raw_json,updated_at=excluded.updated_at",
+                [(hid, name, raw, now) for hid, name, raw in records],
+            )
+            conn.commit()
+        record_source_result("deadlock_heroes", True)
+        return len(records)
+    except Exception as exc:
+        record_source_result("deadlock_heroes", False, str(exc))
+        log.warning("Не удалось обновить кэш героев; оставляю последнюю успешную версию: %s", exc)
+        return 0
+    finally:
+        if own_client:
+            await client.aclose()
+
+
+GAME_KNOWLEDGE_ENDPOINTS = {
+    "items": "https://api.deadlock-api.com/v1/assets/items",
+    "modifiers": "https://api.deadlock-api.com/v1/assets/modifiers",
+    "build_tags": "https://api.deadlock-api.com/v1/assets/build-tags",
+    "npc_units": "https://api.deadlock-api.com/v1/assets/npc-units",
+    "map": "https://api.deadlock-api.com/v1/assets/map",
+    "generic_data": "https://api.deadlock-api.com/v1/assets/generic-data",
+    "client_versions": "https://api.deadlock-api.com/v1/assets/client-versions",
+    "patches": "https://api.deadlock-api.com/v2/patches",
+}
+GAME_KNOWLEDGE_REFRESH_SECONDS = max(3600, int(os.getenv("GAME_KNOWLEDGE_REFRESH_SECONDS", "21600")))
+
+
+def _knowledge_records(category, payload):
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        for key in ("data", "items", "results", "heroes", "modifiers", "build_tags", "npc_units"):
+            if isinstance(payload.get(key), list):
+                rows = payload[key]
+                break
+        else:
+            rows = [{"id": k, "value": v} for k, v in payload.items()]
+    else:
+        return []
+    records = []
+    for index, item in enumerate(rows):
+        if not isinstance(item, dict):
+            item = {"value": item}
+        key = item.get("id", item.get("item_id", item.get("class_name", item.get("name", index))))
+        name = item.get("name") or item.get("localized_name") or item.get("class_name") or item.get("title")
+        try:
+            key = str(key)
+            if not key:
+                continue
+            records.append((category, key[:180], str(name or key)[:240], json.dumps(item, ensure_ascii=False), None, _utc_now()))
+        except (TypeError, ValueError):
+            continue
+    return records
+
+
+async def refresh_game_knowledge(client=None, force=False):
+    """Refresh versioned public Deadlock assets; failed categories retain their last good cache."""
+    own = client is None
+    if own:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=10.0), headers={"User-Agent": "PetekTracker/6.22"})
+    updated, failed = 0, []
+    try:
+        for category, url in GAME_KNOWLEDGE_ENDPOINTS.items():
+            try:
+                with connect_db() as conn:
+                    row = conn.execute("SELECT MAX(updated_at) FROM game_knowledge WHERE category=?", (category,)).fetchone()
+                last_category = int((row[0] if row else 0) or 0)
+                if not force and last_category and _utc_now() - last_category < GAME_KNOWLEDGE_REFRESH_SECONDS:
+                    continue
+                response = await deadlock_api_get(client, url)
+                records = _knowledge_records(category, response.json())
+                if not records:
+                    raise ValueError("пустой или неизвестный формат ответа")
+                with connect_db() as conn:
+                    conn.executemany(
+                        "INSERT INTO game_knowledge(category,item_key,display_name,payload_json,client_version,updated_at) VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(category,item_key) DO UPDATE SET display_name=excluded.display_name,payload_json=excluded.payload_json,client_version=excluded.client_version,updated_at=excluded.updated_at",
+                        records,
+                    )
+                    conn.commit()
+                updated += len(records)
+            except Exception as exc:
+                failed.append({"category": category, "error": str(exc)[:180]})
+                log.warning("Не удалось обновить Deadlock assets %s; сохраняю кэш: %s", category, exc)
+        if updated:
+            record_source_result("deadlock_knowledge", True)
+        if failed and not updated:
+            record_source_result("deadlock_knowledge", False, "; ".join(x["category"] for x in failed))
+        return {"skipped": not updated and not failed, "updated": updated, "failed": failed}
+    finally:
+        if own:
+            await client.aclose()
+
+
+def search_game_knowledge(query, limit=8):
+    """Search cached, source-backed game data; return raw facts, not inferred stats."""
+    words = [w for w in re.findall(r"[\w-]{3,}", str(query or "").casefold()) if w]
+    if not words:
+        return []
+    clauses, params = [], []
+    for word in words[:6]:
+        clauses.append("(lower(display_name) LIKE ? OR lower(payload_json) LIKE ?)")
+        params.extend([f"%{word}%", f"%{word}%"])
+    sql = "SELECT category,item_key,display_name,payload_json,updated_at FROM game_knowledge WHERE " + " OR ".join(clauses) + " ORDER BY updated_at DESC LIMIT ?"
+    params.append(max(1, min(12, int(limit))))
+    with connect_db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    result = []
+    for category, key, name, raw, updated in rows:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            payload = {}
+        result.append({"category": category, "id": key, "name": name, "data": payload, "updated_at": updated})
+    return result
+
+
+async def game_knowledge_loop(app):
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=10.0)) as client:
+                await refresh_hero_cache(client)
+                await refresh_game_knowledge(client)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Ошибка обновления базы знаний Deadlock")
+        await asyncio.sleep(min(GAME_KNOWLEDGE_REFRESH_SECONDS, 3600))
+
+
 def petek_data_context():
     """Create a timestamped, evidence-based player snapshot for every AI turn."""
     rows = fetch_recent_matches(30)
@@ -862,7 +1115,7 @@ def petek_data_context():
             if get_setting("discord_connected") == "1":
                 activities = presence.get("activities") or []
                 activity_text = "; ".join(activities) if activities else "активность не отображается"
-                status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "не в сети", "invisible": "статус скрыт"}
+                status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "офлайн или невидимый (Discord не различает)", "invisible": "невидимый (если явно передан источником)"}
                 status_label = status_labels.get(str(presence.get("status", "")).lower(), "неизвестен")
                 lines.append(f"DISCORD (последнее событие {age} сек. назад; соединение активно): статус {status_label}; активности: {activity_text}. Считай это последним доступным состоянием, пока соединение активно.")
             else:
@@ -898,8 +1151,8 @@ def petek_data_context():
             stamp = datetime.fromtimestamp(int(started), LOCAL_TZ).strftime("%d.%m %H:%M")
             outcome_text = outcome_label(outcome)
             duration_value = format_duration_minutes(duration) if duration and int(duration) > 0 else "неизвестна"
-            hero_text = str(hero_id) if hero_id not in (None, 0, "0") else "не указан"
-            lines.append(f"Матч {mid}: {stamp}; {outcome_text}; K/D/A {kills}/{deaths}/{assists}; герой ID {hero_text}; длительность {duration_value}.")
+            hero_text = hero_name(hero_id)
+            lines.append(f"Матч {mid}: {stamp}; {outcome_text}; K/D/A {kills}/{deaths}/{assists}; герой {hero_text}; длительность {duration_value}.")
         except (TypeError, ValueError, IndexError, OSError):
             continue
     lines.append("Правило ответов: на вопросы о победах/последнем матче/перерыве/динамике отвечай по сводке и строкам матчей. Всегда обозначай охват как сохранённую историю. Не проси пользователя присылать статистику вручную, если она уже есть в этом контексте.")
@@ -1055,6 +1308,242 @@ def is_simplification_request(text):
     return any(phrase in value for phrase in phrases)
 
 
+TRACKER_TOOL_SCHEMAS = [
+    {"type":"function","function":{"name":"tracker_get_presence","description":"Получить текущую и последнюю известную активность Steam/Discord, включая свежесть снимка и соединение Gateway.","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_recent_matches","description":"Получить последние сохранённые матчи ПЕТЕК с реальными KDA, героем и доступными метриками.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_match_details","description":"Получить подробные сохранённые показатели одного матча ПЕТЕК по match_id, включая расширенные поля, если они реально получены из API.","parameters":{"type":"object","properties":{"match_id":{"type":"integer","minimum":1}},"required":["match_id"],"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_daily_stats","description":"Получить подтверждённую статистику за дату по локальному часовому поясу бота.","parameters":{"type":"object","properties":{"day":{"type":"string","description":"Дата YYYY-MM-DD; если пусто, сегодня"}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_compare_matches","description":"Сравнить последние N сохранённых матчей по KDA, победам, Souls/Net Worth и урону, если они сохранены.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":2,"maximum":20}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_sessions","description":"Получить сохранённые игровые сессии активности с временными отметками.","parameters":{"type":"object","properties":{"days":{"type":"integer","minimum":1,"maximum":30}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_health","description":"Получить диагностику Deadlock API, Discord, Steam, Telegram/report queue и последнюю ошибку источников.","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_search_game_knowledge","description":"Искать в локальном кэше официальных Deadlock assets сведения о героях, предметах, способностях, модификаторах, карте и игровых сущностях.","parameters":{"type":"object","properties":{"query":{"type":"string","minLength":2,"maxLength":160}},"required":["query"],"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_hero_stats","description":"Получить личную статистику ПЕТЕК по каждому герою из сохранённых матчей: число игр, победы, винрейт и средний K/D/A.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":1000}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_presence_history","description":"Получить реальные сохранённые события изменения Discord Presence и голосового состояния, включая последнее подтверждённое появление онлайн.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":30}},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_notification_status","description":"Проверить очередь уведомлений о матчах и отчётов: pending, ошибки, последние попытки и отправки.","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_fetch_player_hero_stats","description":"Получить актуальную статистику ПЕТЕК по героям напрямую из Deadlock API: матчи, победы, винрейт, K/D/A, урон/мин, Net Worth/мин и deny/мин.","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_meta_builds","description":"Получить актуальные статистически популярные сборки выбранного героя из Deadlock API и подробности опубликованных билдов. Это агрегированная мета-статистика, а не гарантированная покупка следующего предмета.","parameters":{"type":"object","properties":{"hero_id":{"type":"integer","minimum":1},"min_matches":{"type":"integer","minimum":5,"maximum":100}},"required":["hero_id"],"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_counter_stats","description":"Получить реальные matchup/counter-статистики для героя против остальных героев за последние 30 дней, включая размер выборки и винрейт.","parameters":{"type":"object","properties":{"hero_id":{"type":"integer","minimum":1},"enemy_hero_id":{"type":"integer","minimum":1}},"required":["hero_id"],"additionalProperties":False}}},
+    {"type":"function","function":{"name":"tracker_get_synergy_stats","description":"Получить статистику сочетаний героя с союзными героями из завершённых матчей Deadlock за последние 30 дней.","parameters":{"type":"object","properties":{"hero_id":{"type":"integer","minimum":1}},"required":["hero_id"],"additionalProperties":False}}},
+]
+
+
+def execute_tracker_tool(name, arguments):
+    """Read-only allowlisted tools. All numbers are computed from SQLite snapshots."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "tracker_get_presence":
+        state = current_activity_snapshot()
+        discord_raw = _read_json_setting("discord_presence_json")
+        steam = steam_presence_snapshot(max_age=3600)
+        now = int(datetime.now(timezone.utc).timestamp())
+        def age(value):
+            try: return max(0, now-int(value)) if value else None
+            except (TypeError, ValueError): return None
+        return {"activity": state, "discord": {"connected": get_setting("discord_connected") == "1", "snapshot": discord_raw, "age_seconds": age(discord_raw.get("updated_at"))}, "steam": {"snapshot": steam, "age_seconds": age(steam.get("checked_at")) if steam else None}, "checked_at": now, "warning": "Потеря Gateway не означает выход пользователя. Discord может не позволять отличить Offline от Invisible; не утверждай точный статус, если источник не даёт его отдельно."}
+    if name == "tracker_get_recent_matches":
+        limit = max(1, min(20, int(args.get("limit", 10))))
+        with connect_db() as conn:
+            rows = conn.execute("SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,last_hits,denies,advanced_stats_json FROM matches ORDER BY start_time DESC LIMIT ?", (limit,)).fetchall()
+        return [{"match_id":r[0],"start_time":r[1],"outcome":outcome_label(r[2]),"kills":r[3],"deaths":r[4],"assists":r[5],"hero":hero_name(r[6]),"duration_seconds":r[7],"net_worth":r[8] if r[8] else None,"last_hits":r[9] if r[9] else None,"denies":r[10] if r[10] else None,"advanced_stats":json.loads(r[11]) if r[11] else None} for r in rows]
+    if name == "tracker_get_match_details":
+        try: match_id=int(args.get("match_id"))
+        except (TypeError,ValueError): return {"error":"Нужен числовой match_id."}
+        with connect_db() as conn:
+            row=conn.execute("SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,last_hits,denies,hero_level,advanced_stats_json,game_mode,match_mode,match_result,objectives_mask_team0,objectives_mask_team1 FROM matches WHERE match_id=?",(match_id,)).fetchone()
+        if not row: return {"error":f"Матч {match_id} не найден в сохранённой SQLite-истории."}
+        try: advanced=json.loads(row[12] or "{}")
+        except (TypeError,json.JSONDecodeError): advanced={}
+        return {"match_id":row[0],"start_time":row[1],"outcome":outcome_label(row[2]),"kills":row[3],"deaths":row[4],"assists":row[5],"hero":hero_name(row[6]),"duration_seconds":row[7],"net_worth":row[8] or None,"last_hits":row[9] or None,"denies":row[10] or None,"hero_level":row[11] or None,"advanced_stats":advanced or None,"game_mode":row[13],"match_mode":row[14],"match_result":row[15],"objectives_mask_team0":row[16],"objectives_mask_team1":row[17],"note":"Смерти и причины поражения нельзя объяснять без контекста событий; не делай причинных выводов только из K/D/A."}
+    if name == "tracker_get_daily_stats":
+        raw_day = str(args.get("day") or datetime.now(LOCAL_TZ).date().isoformat())
+        try: selected = date.fromisoformat(raw_day)
+        except ValueError: return {"error":"Неверная дата; ожидается YYYY-MM-DD."}
+        facts = day_report_facts(selected)
+        facts = dict(facts)
+        facts["data_note"] = "Показатель souls_avg в этом отчёте отражает сохранённый итоговый Net Worth (если API его передал), а не точное число душ, заработанных за матч. Не называй его earned Souls."
+        return facts
+    if name == "tracker_compare_matches":
+        limit = max(2, min(20, int(args.get("limit", 5))))
+        with connect_db() as conn:
+            rows = conn.execute("SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,advanced_stats_json FROM matches WHERE outcome IN (1,2) ORDER BY start_time DESC LIMIT ?", (limit,)).fetchall()
+        if not rows: return {"total":0,"message":"В SQLite пока нет подтверждённых матчей."}
+        n=len(rows); wins=sum(1 for r in rows if r[2]==1)
+        metrics={"net_worth": [r[8] for r in rows if r[8]], "player_damage": [], "player_damage_taken": [], "player_healing": [], "objective_damage": []}
+        for r in rows:
+            try: data=json.loads(r[9] or "{}")
+            except (TypeError,json.JSONDecodeError): data={}
+            for k in metrics:
+                v=data.get(k)
+                if isinstance(v,(int,float)) and not isinstance(v,bool): metrics[k].append(v)
+        return {"total":n,"wins":wins,"losses":n-wins,"winrate":round(wins/n*100,1),"average_kda":{"kills":round(sum(r[3] for r in rows)/n,2),"deaths":round(sum(r[4] for r in rows)/n,2),"assists":round(sum(r[5] for r in rows)/n,2)},"matches":[{"match_id":r[0],"outcome":outcome_label(r[2]),"hero":hero_name(r[6]),"kda":[r[3],r[4],r[5]],"duration_seconds":r[7]} for r in rows],"available_metric_averages":{k:round(sum(v)/len(v),1) for k,v in metrics.items() if v}}
+    if name == "tracker_get_sessions":
+        days=max(1,min(30,int(args.get("days",7)))); since=int(datetime.now(timezone.utc).timestamp())-days*86400
+        with connect_db() as conn:
+            rows=conn.execute("SELECT kind,label,started_at,ended_at,source FROM activity_sessions WHERE started_at>=? ORDER BY started_at DESC LIMIT 100",(since,)).fetchall()
+        now_ts=int(datetime.now(timezone.utc).timestamp())
+        return [{"kind":r[0],"label":r[1],"started_at":r[2],"ended_at":r[3],"source":r[4],"observed_duration_seconds":max(0,(int(r[3]) if r[3] else now_ts)-int(r[2]))} for r in rows]
+    if name == "tracker_get_health":
+        return {"sources":source_status_snapshot(),"discord_connected":get_setting("discord_connected")=="1","last_history_sync_at":get_setting("last_history_sync_at"),"last_history_sync_error":get_setting("last_history_sync_error"),"report_queue":report_history_lines(5),"pending_match_notifications":len(pending_notifications(100))}
+    if name == "tracker_search_game_knowledge":
+        return search_game_knowledge(args.get("query",""), limit=8)
+    if name == "tracker_get_hero_stats":
+        limit=max(1,min(1000,int(args.get("limit",1000))))
+        with connect_db() as conn:
+            rows=conn.execute("SELECT hero_id,COUNT(*),SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END),SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END),AVG(kills),AVG(deaths),AVG(assists) FROM matches WHERE outcome IN (1,2) GROUP BY hero_id ORDER BY COUNT(*) DESC LIMIT ?",(limit,)).fetchall()
+        return [{"hero":hero_name(r[0]),"hero_id":r[0],"matches":r[1],"wins":r[2],"losses":r[3],"winrate":round((r[2]/r[1])*100,1) if r[1] else None,"average_kda":[round(r[4] or 0,2),round(r[5] or 0,2),round(r[6] or 0,2)]} for r in rows]
+    if name == "tracker_get_presence_history":
+        limit=max(1,min(30,int(args.get("limit",15))))
+        with connect_db() as conn:
+            rows=conn.execute("SELECT source,status,activities_json,voice_channel,self_stream,self_video,created_at FROM presence_events ORDER BY created_at DESC,id DESC LIMIT ?",(limit,)).fetchall()
+        events=[]
+        for r in rows:
+            try: activities=json.loads(r[2] or "[]")
+            except (TypeError,json.JSONDecodeError): activities=[]
+            events.append({"source":r[0],"status":r[1],"activities":activities,"voice_channel":r[3],"screen_sharing":bool(r[4]),"camera":bool(r[5]),"timestamp":r[6]})
+        last_online=next((e for e in events if e["source"]=="discord" and e["status"] in {"online","idle","dnd"}),None)
+        return {"events":events,"last_confirmed_online_event":last_online,"warning":"История начинается с момента включения этой версии; ранее не записанные события восстановить нельзя. Потеря Gateway не считается выходом пользователя."}
+    if name == "tracker_get_notification_status":
+        with connect_db() as conn:
+            pending_matches=int(conn.execute("SELECT COUNT(*) FROM matches WHERE notified=0 AND outcome IN (1,2,3,4,5)").fetchone()[0] or 0)
+            reports=conn.execute("SELECT report_key,status,attempts,last_error,updated_at,sent_at FROM report_deliveries ORDER BY updated_at DESC LIMIT 10").fetchall()
+        return {"pending_match_notifications":pending_matches,"recent_reports":[{"key":r[0],"status":r[1],"attempts":r[2],"last_error":r[3],"updated_at":r[4],"sent_at":r[5]} for r in reports],"group_chat_configured":bool(get_setting("group_chat_id"))}
+    return {"error":"Инструмент не разрешён."}
+
+
+async def execute_tracker_tool_async(name, arguments):
+    """External read-only Deadlock API tools with bounded payloads and local cache."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "tracker_fetch_player_hero_stats":
+        cached = _read_json_setting("player_hero_stats_cache")
+        now = int(datetime.now(timezone.utc).timestamp())
+        if cached and now - int(cached.get("fetched_at", 0) or 0) < 3600:
+            return {"source":"Deadlock API player hero-stats (SQLite cache)","age_seconds":now-int(cached.get("fetched_at",now)),"heroes":cached.get("heroes",[])}
+        headers={"User-Agent":f"PetekTracker/{BOT_VERSION}"}
+        if DEADLOCK_API_KEY: headers["X-API-KEY"]=DEADLOCK_API_KEY
+        async with httpx.AsyncClient(timeout=httpx.Timeout(35.0,connect=10.0),headers=headers) as client:
+            response=await deadlock_api_get(client,"https://api.deadlock-api.com/v1/players/hero-stats",params={"account_ids":ACCOUNT_ID,"game_mode":"normal","match_mode":"ranked,unranked"})
+            payload=response.json()
+        rows=payload if isinstance(payload,list) else payload.get("data",[]) if isinstance(payload,dict) else []
+        heroes=[]
+        for row in rows:
+            if not isinstance(row,dict): continue
+            matches=int(row.get("matches_played",0) or 0); wins=int(row.get("wins",0) or 0)
+            hid=row.get("hero_id")
+            heroes.append({"hero":hero_name(hid),"hero_id":hid,"matches":matches,"wins":wins,"winrate":round(wins/matches*100,1) if matches else None,
+                           "kills":row.get("kills"),"deaths":row.get("deaths"),"assists":row.get("assists"),
+                           "damage_per_min":row.get("damage_per_min"),"damage_taken_per_min":row.get("damage_taken_per_min"),
+                           "networth_per_min":row.get("networth_per_min"),"last_hits_per_min":row.get("last_hits_per_min"),
+                           "denies_per_min":row.get("denies_per_min"),"obj_damage_per_min":row.get("obj_damage_per_min"),
+                           "time_played":row.get("time_played"),"last_played":row.get("last_played")})
+        heroes.sort(key=lambda x:(x["matches"],x["winrate"] or 0),reverse=True)
+        result={"fetched_at":now,"heroes":heroes}
+        _save_json_setting("player_hero_stats_cache",result)
+        return {"source":"Deadlock API /v1/players/hero-stats","age_seconds":0,"heroes":heroes}
+    if name == "tracker_get_meta_builds":
+        try: hero_id=int(args.get("hero_id"))
+        except (TypeError,ValueError): return {"error":"Нужен числовой hero_id из кэша героев."}
+        min_matches=max(5,min(100,int(args.get("min_matches",20))))
+        headers={"User-Agent":f"PetekTracker/{BOT_VERSION}"}
+        if DEADLOCK_API_KEY: headers["X-API-KEY"]=DEADLOCK_API_KEY
+        async with httpx.AsyncClient(timeout=httpx.Timeout(40.0,connect=10.0),headers=headers) as client:
+            response=await deadlock_api_get(client,"https://api.deadlock-api.com/v1/analytics/hero-build-stats",params={"hero_ids":str(hero_id),"game_mode":"normal","match_mode":"ranked,unranked","min_matches":min_matches,"include_performance":"true"})
+            payload=response.json()
+            rows=payload if isinstance(payload,list) else payload.get("data",[]) if isinstance(payload,dict) else []
+            builds=[r for r in rows if isinstance(r,dict) and int(r.get("hero_id",hero_id) or hero_id)==hero_id]
+            builds.sort(key=lambda r:((int(r.get("wins",0) or 0)/max(1,int(r.get("matches",0) or 0))), int(r.get("matches",0) or 0)),reverse=True)
+            details=[]
+            for row in builds[:3]:
+                build_id=row.get("hero_build_id")
+                detail=None
+                if build_id:
+                    try:
+                        build_response=await deadlock_api_get(client,f"https://api.deadlock-api.com/v1/builds/{hero_id}/{int(build_id)}")
+                        detail=build_response.json()
+                    except Exception as exc:
+                        detail={"detail_unavailable":str(exc)[:160]}
+                matches=int(row.get("matches",0) or 0); wins=int(row.get("wins",0) or 0)
+                details.append({"hero":hero_name(hero_id),"hero_id":hero_id,"hero_build_id":build_id,"matches":matches,"wins":wins,"losses":row.get("losses"),
+                                "winrate":round(wins/matches*100,1) if matches else None,"players":row.get("players"),
+                                "performance":{k:row.get(k) for k in ("total_kills","total_deaths","total_assists","total_net_worth","total_player_damage","total_player_damage_taken","total_player_healing","total_last_hits","total_denies","total_duration_s") if row.get(k) is not None},
+                                "build_details":detail})
+        return {"source":"Deadlock API /v1/analytics/hero-build-stats + /v1/builds/{hero_id}/{build_id}","hero":hero_name(hero_id),"min_matches_per_build":min_matches,"builds":details,
+                "caveat":"hero_build_id фиксирует первый выбранный билд, не все покупки по ходу матча; агрегат не доказывает конкретный следующий предмет."}
+    if name in {"tracker_get_counter_stats", "tracker_get_synergy_stats"}:
+        try: hero_id=int(args.get("hero_id"))
+        except (TypeError,ValueError): return {"error":"Нужен числовой hero_id из кэша героев."}
+        headers={"User-Agent":f"PetekTracker/{BOT_VERSION}"}
+        if DEADLOCK_API_KEY: headers["X-API-KEY"]=DEADLOCK_API_KEY
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0,connect=10.0),headers=headers) as client:
+            if name == "tracker_get_counter_stats":
+                response=await deadlock_api_get(client,"https://api.deadlock-api.com/v1/analytics/hero-counter-stats",params={"game_mode":"normal","match_mode":"ranked,unranked","min_matches":10})
+            else:
+                response=await deadlock_api_get(client,"https://api.deadlock-api.com/v1/analytics/hero-synergy-stats",params={"game_mode":"normal","match_mode":"ranked,unranked","min_matches":10})
+            payload=response.json()
+        rows=payload if isinstance(payload,list) else payload.get("data",[]) if isinstance(payload,dict) else []
+        selected=[]
+        if name == "tracker_get_counter_stats":
+            enemy_filter=args.get("enemy_hero_id")
+            for row in rows:
+                if not isinstance(row,dict) or int(row.get("hero_id",-1)) != hero_id: continue
+                if enemy_filter is not None and int(row.get("enemy_hero_id",-1)) != int(enemy_filter): continue
+                count=int(row.get("matches_played",0) or 0); wins=int(row.get("wins",0) or 0)
+                selected.append({"hero":hero_name(hero_id),"enemy_hero":hero_name(row.get("enemy_hero_id")),"matches":count,"wins":wins,"winrate":round(wins/count*100,1) if count else None,"kills":row.get("kills"),"deaths":row.get("deaths"),"networth":row.get("networth"),"objective_damage":row.get("obj_damage")})
+            selected.sort(key=lambda x:(x["winrate"] if x["winrate"] is not None else 100,-x["matches"]))
+        else:
+            for row in rows:
+                if not isinstance(row,dict) or hero_id not in {int(row.get("hero_id1",-1)),int(row.get("hero_id2",-1))}: continue
+                ally_id=int(row.get("hero_id2")) if int(row.get("hero_id1",-1))==hero_id else int(row.get("hero_id1"))
+                count=int(row.get("matches_played",0) or 0); wins=int(row.get("wins",0) or 0)
+                selected.append({"hero":hero_name(hero_id),"ally_hero":hero_name(ally_id),"matches":count,"wins":wins,"winrate":round(wins/count*100,1) if count else None})
+            selected.sort(key=lambda x:(x["matches"],x["winrate"] or 0),reverse=True)
+        return {"source":"Deadlock API analytics","hero":hero_name(hero_id),"window":"последние 30 дней по умолчанию API","sample_minimum":10,"results":selected[:30],"caveat":"Результат — статистическая корреляция матчей, а не гарантия победы или причинное объяснение."}
+    return execute_tracker_tool(name,args)
+
+
+async def groq_tracker_completion(messages, max_tool_rounds=3):
+    """OpenAI-compatible Groq tool calling with a strict local read-only allowlist."""
+    if not GROQ_API_KEY:
+        raise RuntimeError("GROQ_API_KEY не задан")
+    working = list(messages)
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(50.0, connect=10.0)) as client:
+        for _ in range(max_tool_rounds + 1):
+            payload = {"model":GROQ_MODEL,"messages":working,"temperature":0.35,"max_completion_tokens":AI_MAX_REPLY_TOKENS,"tools":TRACKER_TOOL_SCHEMAS,"tool_choice":"auto"}
+            response = None
+            for attempt in range(3):
+                try:
+                    response = await client.post(GROQ_API_URL, headers=headers, json=payload)
+                    if (response.status_code == 429 or response.status_code >= 500) and attempt < 2:
+                        retry_after = response.headers.get("retry-after") if getattr(response, "headers", None) else None
+                        try: delay=min(8.0,max(1.0,float(retry_after))) if retry_after else 1.5*(attempt+1)
+                        except (TypeError,ValueError): delay=1.5*(attempt+1)
+                        await asyncio.sleep(delay)
+                        continue
+                    response.raise_for_status()
+                    break
+                except (httpx.TimeoutException,httpx.TransportError):
+                    if attempt >= 2: raise
+                    await asyncio.sleep(1.0+attempt)
+            data=response.json(); message=data.get("choices",[{}])[0].get("message",{})
+            calls=message.get("tool_calls") or []
+            if not calls:
+                content=message.get("content")
+                if isinstance(content,str) and content.strip(): return content.strip()
+                raise RuntimeError("Groq не вернул текстовый ответ")
+            working.append({"role":"assistant","content":message.get("content") or "","tool_calls":calls})
+            for call in calls:
+                fn=call.get("function") or {}; name=fn.get("name")
+                try:
+                    args=json.loads(fn.get("arguments") or "{}")
+                    if name in {"tracker_fetch_player_hero_stats", "tracker_get_meta_builds", "tracker_get_counter_stats", "tracker_get_synergy_stats"}:
+                        result=await execute_tracker_tool_async(name,args)
+                    else:
+                        result=execute_tracker_tool(name,args)
+                except Exception as exc:
+                    result={"error":f"Инструмент не смог получить данные: {str(exc)[:180]}"}
+                working.append({"role":"tool","tool_call_id":call.get("id",""),"content":json.dumps(result,ensure_ascii=False,default=str)[:12000]})
+        raise RuntimeError("ИИ превысил допустимое число последовательных вызовов инструментов")
+
+
 async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     user = update.effective_user
@@ -1071,6 +1560,18 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_text = message.text.strip()
     if not user_text:
         return
+    if len(user_text) > 3500:
+        await message.reply_text("Сообщение слишком длинное для одного запроса. Раздели его на несколько частей — так я точнее обработаю детали.")
+        return
+    message_id = getattr(message, "message_id", None)
+    if message_id is not None:
+        seen = context.bot_data.setdefault("_ai_seen_message_ids", set())
+        dedupe_key = (str(chat.id), int(message_id))
+        if dedupe_key in seen:
+            return
+        seen.add(dedupe_key)
+        if len(seen) > 2000:
+            context.bot_data["_ai_seen_message_ids"] = set(list(seen)[-1000:])
     bot_username = (context.bot.username or context.bot_data.get("bot_username") or "PetekTrackerBot").strip().lstrip("@")
     is_mentioned = message_mentions_bot(message, context.bot, context.bot_data.get("bot_username", ""))
     is_directed = is_mentioned
@@ -1116,7 +1617,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_ai_message(chat.id, "user", f"{display_name}: {user_text}")
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
-        answer = await groq_completion(messages)
+        answer = await groq_tracker_completion(messages)
         if ai_answer_is_nonresponse(answer) or str(answer).strip().startswith("[[SILENT]]"):
             if is_directed:
                 forced = messages + [{"role": "system", "content": (
@@ -1125,7 +1626,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "вопросом о текущей активности игрока. Составь ясную сводку только по фактам "
                     "из актуального снимка трекера; если данных недостаточно, прямо укажи это."
                 )}]
-                answer = await groq_completion(forced, temperature=0.35)
+                answer = await groq_tracker_completion(forced)
             else:
                 return
         if ai_answer_is_nonresponse(answer) or str(answer).strip().startswith("[[SILENT]]"):
@@ -1240,9 +1741,9 @@ def match_review_text():
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             net_worth_values.append(float(value))
     if net_worth_values:
-        extra.append(f"Средние Souls / net worth: {sum(net_worth_values) / len(net_worth_values):,.0f}".replace(",", " "))
+        extra.append(f"Средний финальный Net Worth: {sum(net_worth_values) / len(net_worth_values):,.0f}".replace(",", " "))
     elif details[0] is not None:
-        extra.append(f"Средние Souls / net worth: {float(details[0]):,.0f}".replace(",", " "))
+        extra.append(f"Средний финальный Net Worth: {float(details[0]):,.0f}".replace(",", " "))
     advanced_labels = (
         ("Урон по героям", "player_damage", ".0f"),
         ("Полученный урон по героям", "player_damage_taken", ".0f"),
@@ -1258,7 +1759,7 @@ def match_review_text():
         if values:
             extra.append(f"{label}: {format(sum(values) / len(values), spec)}")
     damage_per_min = {}
-    souls_per_min = {}
+    # Final Net Worth is a snapshot, not souls earned over match duration.
     for row in rows:
         match_id, duration = int(row[0]), int(row[7] or 0)
         if duration <= 0:
@@ -1267,15 +1768,9 @@ def match_review_text():
         damage = advanced.get("player_damage")
         if isinstance(damage, (int, float)) and not isinstance(damage, bool):
             damage_per_min[match_id] = float(damage) * 60 / duration
-        net_worth = advanced.get("net_worth")
-        if not isinstance(net_worth, (int, float)) or isinstance(net_worth, bool):
-            net_worth = net_worth_by_id.get(match_id)
-        if isinstance(net_worth, (int, float)) and not isinstance(net_worth, bool) and net_worth > 0:
-            souls_per_min[match_id] = float(net_worth) * 60 / duration
+        # Do not divide final Net Worth by duration and label it as Souls/min.
     if damage_per_min:
         extra.append(f"Средний урон по героям в минуту: {sum(damage_per_min.values()) / len(damage_per_min):.0f}")
-    if souls_per_min:
-        extra.append(f"Средний net worth в минуту: {sum(souls_per_min.values()) / len(souls_per_min):.0f}")
     if total >= 10 and damage_per_min:
         recent_values = [damage_per_min[mid] for mid in [int(row[0]) for row in rows[:5]] if mid in damage_per_min]
         previous_values = [damage_per_min[mid] for mid in [int(row[0]) for row in rows[5:10]] if mid in damage_per_min]
@@ -1565,6 +2060,9 @@ def build_match_message(match):
         f"📈 <b>K/D:</b> {kd_ratio}",
         f"⏱ <b>Длительность:</b> {duration_text(match.get('match_duration_s'))}",
     ]
+    hero_id = match.get("hero_id", match.get("player_hero_id"))
+    if hero_id not in (None, 0, "0"):
+        lines.append(f"🦸 <b>Герой:</b> {html.escape(hero_name(hero_id))}")
     hero_level = match.get("hero_level")
     if hero_level is not None and int(hero_level or 0) > 0:
         lines.append(f"⭐ <b>Уровень:</b> {int(hero_level)}")
@@ -1572,7 +2070,7 @@ def build_match_message(match):
     last_hits = match.get("last_hits")
     denies = match.get("denies")
     if isinstance(net_worth, (int, float)) and not isinstance(net_worth, bool) and net_worth > 0:
-        lines.append(f"💰 <b>Souls / net worth:</b> {int(net_worth):,}".replace(",", " "))
+        lines.append(f"💰 <b>Финальный Net Worth:</b> {int(net_worth):,}".replace(",", " "))
     farm_parts = []
     if isinstance(last_hits, (int, float)) and not isinstance(last_hits, bool) and last_hits > 0:
         farm_parts.append(russian_plural(int(last_hits), "добивание", "добивания", "добиваний"))
@@ -1980,7 +2478,7 @@ def live_stat_line(stats, elapsed):
     lines = [f"🎮 Время матча — {max(0, int(elapsed)) // 60:02d}:{max(0, int(elapsed)) % 60:02d}",
              f"📊 K/D/A: {kda}"]
     if stats.get("net_worth") is not None:
-        lines.append(f"💰 Souls / net worth: {display('net_worth')}")
+        lines.append(f"💰 Финальный Net Worth: {display('net_worth')}")
     if stats.get("hero_damage") is not None:
         lines.append(f"⚔️ Урон по героям: {display('hero_damage')}")
     if stats.get("last_hits") is not None:
@@ -3252,10 +3750,16 @@ def _fmt_int(value):
 
 
 def format_day_report(facts, kind, slot_label, previous_facts=None, generated_at=None):
-    """Return report HTML or None when there is nothing meaningful to send."""
-    if not int(facts.get("total") or 0):
-        return None
+    """Always return a useful report, including when no confirmed results are stored."""
     day = date.fromisoformat(facts["day"])
+    if not int(facts.get("total") or 0):
+        return (
+            f"🗓 <b>ОТЧЁТ PETEK TRACKER · {day:%d.%m.%Y} · {slot_label} "
+            f"({html.escape(REPORT_TIMEZONE_NAME)})</b>\\n\\n"
+            "В сохранённой истории пока нет подтверждённых результатов. Это не означает, "
+            "что матчей точно не было: синхронизация API могла задержаться.\\n\\n"
+            "<i>Отчёт будет дополнен, если результаты появятся в истории.</i>"
+        )
     stamp = f"{day:%d.%m.%Y}"
     kind_titles = {
         "mid_1": "ПРОМЕЖУТОЧНАЯ СТАТИСТИКА",
@@ -3387,7 +3891,7 @@ def report_delivery_exists(report_key):
 def enqueue_report_delivery(report_key, report_type, period_key, slot_label, text, facts, status=None):
     now_ts = _utc_now()
     payload = json.dumps({"facts": facts, "text": text or ""}, ensure_ascii=False, separators=(",", ":"))
-    final_status = status or ("pending" if text else "empty")
+    final_status = status or "pending"
     try:
         with connect_db() as conn:
             cursor = conn.execute(
@@ -3681,8 +4185,7 @@ async def process_report_deliveries(app, now_ts=None):
             payload = {}
         text = payload.get("text") if isinstance(payload, dict) else ""
         if not text:
-            finish_report_delivery(delivery_id, True)
-            continue
+            text = "В сохранённой истории пока нет подтверждённых результатов. Это не означает, что матчей точно не было: синхронизация API могла задержаться."
         try:
             await send_html_message(app.bot, int(chat_id), text)
             finish_report_delivery(delivery_id, True)
@@ -3790,6 +4293,30 @@ def next_report_line(now_dt=None):
     return f"Ближайший отчёт: {slot['time_label']} ({day_label}, {html.escape(REPORT_TIMEZONE_NAME)})"
 
 
+async def cmd_reportnow(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Build and enqueue a current-day final-style diagnostic report immediately."""
+    chat = update.effective_chat
+    if not chat:
+        return
+    day = report_now().date()
+    facts = day_report_facts(day)
+    if facts.get("total"):
+        facts["ai_comment"] = await safe_ai_report_comment(facts, "final")
+    report = format_day_report(facts, "final", "проверка вручную")
+    key = f"manual:{chat.id}:{_utc_now()}"
+    if chat.type in ("group", "supergroup"):
+        target = get_setting("group_chat_id") or str(chat.id)
+        set_setting("group_chat_id", target)
+        enqueue_report_delivery(key, "manual_report", day.isoformat(), "вручную", report, facts)
+        sent = await process_report_deliveries(SimpleNamespace(bot=context.bot))
+        if sent:
+            await update.effective_message.reply_text("Отчёт сформирован и отправлен в подключённую группу.")
+        else:
+            await update.effective_message.reply_text("Отчёт сохранён в очереди. Если Telegram временно недоступен, планировщик повторит отправку; статус смотри в /reports.")
+    else:
+        await send_html_message(context.bot, chat.id, report)
+
+
 async def cmd_reports(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now_dt = report_now()
     lines = [
@@ -3851,19 +4378,24 @@ def build_match_detail_text(match_id):
     lines.append(f"Длительность: {duration_text(row[7])}")
     if row[11]:
         lines.append(f"Уровень героя: {int(row[11])}")
-    if row[6]:
-        lines.append(f"ID героя: {int(row[6])}")
+    lines.append(f"Герой: <b>{html.escape(hero_name(row[6]))}</b>")
 
     def show(label, value, suffix=""):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             lines.append(f"{label}: {_fmt_int(value)}{suffix}")
 
     souls = advanced.get("net_worth") if isinstance(advanced.get("net_worth"), (int, float)) else row[8]
-    show("Души / net worth", souls if souls and souls > 0 else None)
+    show("Финальный Net Worth (Souls)", souls if souls and souls > 0 else None)
     damage = advanced.get("player_damage")
     show("Урон по героям", damage if isinstance(damage, (int, float)) and not isinstance(damage, bool) and damage > 0 else None)
     taken = advanced.get("player_damage_taken")
     show("Полученный урон", taken if isinstance(taken, (int, float)) and not isinstance(taken, bool) and taken > 0 else None)
+    show("Лечение союзников", advanced.get("player_healing"))
+    show("Самолечение", advanced.get("self_healing"))
+    show("Урон по объектам", advanced.get("objective_damage"))
+    show("Урон по крипам", advanced.get("creep_damage"))
+    show("Урон по нейтралам", advanced.get("neutral_damage"))
+    show("Урон по боссам", advanced.get("boss_damage"))
     show("Добивания", row[9] if row[9] else None)
     show("Deny", row[10] if row[10] else None)
 
@@ -3871,8 +4403,6 @@ def build_match_detail_text(match_id):
     if duration_seconds > 0:
         if isinstance(damage, (int, float)) and not isinstance(damage, bool) and damage > 0:
             lines.append(f"Урон по героям в минуту: {damage * 60 / duration_seconds:.0f}")
-        if isinstance(souls, (int, float)) and not isinstance(souls, bool) and souls > 0:
-            lines.append(f"Души в минуту: {souls * 60 / duration_seconds:.0f}")
 
     comparison = [item for item in recent if int(item[0]) != mid]
     if comparison:
@@ -3921,24 +4451,23 @@ async def match_detail_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer()
     except Exception:
         log.debug("Callback разбора матча уже истёк")
-    data = query.data or ""
     try:
-        match_id = int(data.rsplit(":", 1)[-1])
+        match_id = int((query.data or "").rsplit(":", 1)[-1])
     except (TypeError, ValueError):
         return
     text = build_match_detail_text(match_id)
     message = getattr(query, "message", None)
-    chat_id = getattr(message, "chat_id", None)
-    if chat_id is None:
-        chat_id = getattr(getattr(message, "chat", None), "id", None)
-    if chat_id is None:
+    if message is None:
         return
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ К матчам", callback_data="panel:matches:0:all:all:all")]])
     try:
-        await context.bot.send_message(
-            chat_id=int(chat_id), text=text, parse_mode="HTML", disable_web_page_preview=True
-        )
-    except Exception:
-        log.exception("Не удалось отправить разбор матча %s", match_id)
+        await query.edit_message_text(text=text, parse_mode="HTML", reply_markup=keyboard, disable_web_page_preview=True)
+    except Exception as exc:
+        # Match result may be a media caption; keep it in the same message when possible.
+        try:
+            await query.edit_message_caption(caption=panel_caption(text), parse_mode="HTML", reply_markup=keyboard)
+        except Exception:
+            log.warning("Не удалось отредактировать карточку матча %s: %s", match_id, str(exc)[:180])
 
 
 
@@ -3949,7 +4478,9 @@ def history_request_wait_seconds(now_ts=None):
     # strict Steam force_refetch quota. Ingest wake-ups can therefore trigger
     # a normal cached/history read sooner than the old self-imposed 7-minute
     # delay. Keep a 2-minute floor to avoid needless repeated database reads.
-    minimum_interval = max(60, int(os.getenv("HISTORY_MIN_INTERVAL_SECONDS", "120")))
+    default_interval = 60 if DEADLOCK_API_KEY else 420
+    configured_interval = os.getenv("HISTORY_MIN_INTERVAL_SECONDS")
+    minimum_interval = max(30, int(configured_interval)) if configured_interval else default_interval
     last_request = int(get_setting("last_history_request_at") or 0)
     if not last_request:
         return 0
@@ -4117,6 +4648,24 @@ def observed_activity_history(days=30):
     return [{"kind": "game", "label": r[0], "seconds": int(r[1] or 0), "sessions": int(r[2] or 0)} for r in rows]
 
 
+def store_presence_event(source, status=None, activities=None, voice_channel=None, self_stream=False, self_video=False):
+    """Persist only meaningful observed Discord presence/voice transitions; never infer on disconnect."""
+    activities = activities if isinstance(activities, list) else []
+    normalized = {"source": str(source), "status": str(status or "unknown"), "activities": activities,
+                  "voice_channel": voice_channel, "self_stream": bool(self_stream), "self_video": bool(self_video)}
+    fingerprint = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    with connect_db() as conn:
+        previous = conn.execute("SELECT fingerprint FROM presence_events ORDER BY id DESC LIMIT 1").fetchone()
+        if previous and previous[0] == fingerprint:
+            return False
+        conn.execute("INSERT INTO presence_events(source,status,activities_json,voice_channel,self_stream,self_video,fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                     (str(source)[:24], str(status or "unknown")[:24], json.dumps(activities, ensure_ascii=False)[:6000],
+                      str(voice_channel)[:120] if voice_channel else None, int(bool(self_stream)), int(bool(self_video)), fingerprint,
+                      int(datetime.now(timezone.utc).timestamp())))
+        conn.commit()
+    return True
+
+
 def current_activity_snapshot():
     """Merge Steam + Discord presence + Discord voice into one plain-language state."""
     now = int(datetime.now(timezone.utc).timestamp())
@@ -4126,6 +4675,7 @@ def current_activity_snapshot():
         "discord_online": False,
         "voice_channel": None,
         "self_stream": False,
+        "self_video": False,
         "discord_status": None,
         "steam_age": None,
         "discord_age": None,
@@ -4170,9 +4720,15 @@ def current_activity_snapshot():
             if presence_is_current and status not in {"offline", "invisible", "none"} and name:
                 if kind in {"playing", "streaming"}:
                     # Discord is the fallback when Steam has no explicit current-game evidence.
-                    if not steam_has_explicit_game and (state["game"] is None or name.lower() == "deadlock"):
+                    if not steam_has_explicit_game and state["game"] is None:
                         state["game"] = name[:100]
                         state["game_source"] = "Discord"
+
+    # Steam's fresh explicit game is authoritative over a potentially stale or
+    # misleading Discord activity label (including a false Deadlock label).
+    if steam_has_explicit_game:
+        state["game"] = steam_game_name or "другая игра"
+        state["game_source"] = "Steam"
 
     voice = _read_json_setting("discord_voice_json")
     if discord_connected and voice:
@@ -4180,6 +4736,7 @@ def current_activity_snapshot():
             state["discord_online"] = True
             state["voice_channel"] = str(voice.get("channel_name") or "голосовой канал")[:100]
         state["self_stream"] = bool(voice.get("self_stream"))
+        state["self_video"] = bool(voice.get("self_video"))
 
     # Track how long the current Deadlock session has been continuously observed.
     # This is the observer's first-seen time, not the actual game launch time.
@@ -4204,6 +4761,8 @@ def current_activity_snapshot():
         "discord": state["discord_online"],
         "voice": state["voice_channel"],
         "stream": state["self_stream"],
+        "camera": state["self_video"],
+        "discord_status": state["discord_status"] if discord_connected else None,
     }, ensure_ascii=False, sort_keys=True)
     return state
 
@@ -4248,6 +4807,8 @@ def render_activity_summary(state=None):
         parts.append(f"в голосовом канале «{state['voice_channel']}»")
     if state.get("self_stream"):
         parts.append("показывает экран")
+    if state.get("self_video"):
+        parts.append("включил камеру")
     if not parts:
         return None
     return "ПЕТЕК сейчас " + ", ".join(parts) + "."
@@ -4268,27 +4829,41 @@ async def notify_activity_state(app: Application, source_event="activity", allow
 
     summary = render_activity_summary(state)
     old_stream = bool(previous.get("self_stream"))
+    old_video = bool(previous.get("self_video"))
+    old_status = str(previous.get("discord_status") or "").lower()
+    new_status = str(state.get("discord_status") or "").lower()
     old_game = previous.get("game")
     old_voice = previous.get("voice_channel")
     old_discord = bool(previous.get("discord_online"))
     new_stream = bool(state.get("self_stream"))
+    new_video = bool(state.get("self_video"))
     new_game = state.get("game")
     new_voice = state.get("voice_channel")
     new_discord = bool(state.get("discord_online"))
 
-    # If only the Discord online/offline badge changed, allow the owner to suppress it.
-    only_status_change = (old_discord != new_discord and old_game == new_game and
-                          old_voice == new_voice and old_stream == new_stream)
+    # If only the Discord presence status changed, allow the owner to suppress it.
+    only_status_change = ((old_discord != new_discord or old_status != new_status) and old_game == new_game and
+                          old_voice == new_voice and old_stream == new_stream and old_video == new_video)
     if only_status_change and not DISCORD_NOTIFY_STATUS:
         _save_json_setting("activity_notified_state", {
             "signature": signature, "game": new_game, "discord_online": new_discord,
-            "voice_channel": new_voice, "self_stream": new_stream,
+            "voice_channel": new_voice, "self_stream": new_stream, "self_video": new_video,
+            "discord_status": new_status,
             "updated_at": int(datetime.now(timezone.utc).timestamp()), "source_event": source_event,
         })
         return
 
     if summary:
-        if new_stream and not old_stream:
+        status_messages = {
+            "online": "ПЕТЕК появился в сети Discord.",
+            "idle": "ПЕТЕК включил статус «Неактивен» в Discord.",
+            "dnd": "ПЕТЕК включил режим «Не беспокоить» в Discord.",
+            "offline": "ПЕТЕК перестал отображаться онлайн в Discord (это может быть офлайн или невидимый режим — Discord не позволяет надёжно различить их).",
+        }
+        if old_status and new_status and old_status != new_status and new_status in status_messages:
+            extra_summary = summary.replace("ПЕТЕК сейчас ", "Сейчас ", 1) if summary else ""
+            message = status_messages[new_status] + ("\n" + extra_summary if extra_summary else "")
+        elif new_stream and not old_stream:
             message = "📺 " + summary
         elif old_stream and not new_stream:
             message = "⏹ Демонстрация экрана завершена.\n" + summary
@@ -4298,8 +4873,12 @@ async def notify_activity_state(app: Application, source_event="activity", allow
             message = f"🎮 Игра изменена: теперь {new_game}.\n" + summary
         elif old_voice and not new_voice:
             message = "🔇 Голосовой канал покинут.\n" + summary
+        elif new_video and not old_video:
+            message = "📷 Камера включена.\n" + summary
+        elif old_video and not new_video:
+            message = "📷 Камера выключена.\n" + summary
         elif old_discord and not new_discord:
-            message = "Discord больше не показывает статус «в сети».\n" + summary
+            message = "Discord больше не показывает ПЕТЕК как пользователя в сети (офлайн и невидимый режим могут быть неразличимы).\n" + summary
         elif new_game and not old_game:
             message = "🎮 " + summary
         elif new_voice and not old_voice:
@@ -4307,7 +4886,10 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         else:
             message = "👀 " + summary
     elif allow_clear and previous_signature and activity_sources_confirm_inactive():
-        message = "⏹ ПЕТЕК больше не отображается активным: все подключённые источники подтвердили отсутствие активности."
+        if old_status in {"online", "idle", "dnd"} and new_status in {"offline", "invisible"}:
+            message = "⏹ ПЕТЕК перестал отображаться онлайн в Discord (это может быть офлайн или невидимый режим — Discord не позволяет надёжно различить их)."
+        else:
+            message = "⏹ ПЕТЕК больше не отображается активным: все подключённые источники подтвердили отсутствие активности."
     else:
         # Do not interpret a disconnected/quiet source as proof that the user went offline.
         return
@@ -4316,13 +4898,18 @@ async def notify_activity_state(app: Application, source_event="activity", allow
         # The summary already contains the single canonical subject "ПЕТЕК".
         # Never prepend the name again: this used to produce "ПЕТЕК, 🎮 ПЕТЕК...".
         message = re.sub(r"@\w+", "ПЕТЕК", message)
-        await app.bot.send_message(chat_id=int(chat_id), text=message, disable_web_page_preview=True)
+        await app.bot.send_message(
+            chat_id=int(chat_id), text=message, disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Скрыть", callback_data="notice:hide")]]),
+        )
         _save_json_setting("activity_notified_state", {
             "signature": signature,
             "game": state.get("game"),
             "discord_online": state.get("discord_online"),
             "voice_channel": state.get("voice_channel"),
             "self_stream": state.get("self_stream"),
+            "self_video": state.get("self_video"),
+            "discord_status": state.get("discord_status"),
             "updated_at": int(datetime.now(timezone.utc).timestamp()),
             "source_event": source_event,
         })
@@ -4426,10 +5013,10 @@ async def run_discord_presence(app: Application):
     intents.guilds = True
     intents.presences = True
     intents.voice_states = True
-    intents.members = False
-    # Force raw presence events explicitly (discord.py 2.5+); this keeps monitoring
-    # independent of member-cache state and does not request the privileged Members intent.
-    client = discord.Client(intents=intents, enable_raw_presences=True)
+    # discord.py dispatches presence changes through on_presence_update for cached members.
+    # The privileged Members intent is required to hydrate the target member in the guild cache.
+    intents.members = True
+    client = discord.Client(intents=intents)
 
     async def record_presence(guild_id, status, activities, notify=True):
         status_text = str(status or "offline").lower()
@@ -4441,9 +5028,12 @@ async def run_discord_presence(app: Application):
                 continue
             kind_value = getattr(activity, "type", None)
             kind = str(getattr(kind_value, "name", kind_value or "activity")).lower()
+            # Music/Spotify tracking is intentionally excluded from this tracker.
+            if kind == "listening":
+                continue
             label = {
-                "playing": "Играет", "streaming": "Стримит", "listening": "Слушает",
-                "watching": "Смотрит", "competing": "Соревнуется",
+                "playing": "Играет", "streaming": "Стримит", "watching": "Смотрит",
+                "competing": "Соревнуется", "custom": "Статус",
             }.get(kind, "Активность")
             details = (getattr(activity, "details", None) or "").strip()
             state_text = (getattr(activity, "state", None) or "").strip()
@@ -4462,6 +5052,7 @@ async def run_discord_presence(app: Application):
             "guild_id": str(guild_id),
         }
         _save_json_setting("discord_presence_json", snapshot)
+        store_presence_event("discord", status_text, activity_details)
         set_setting("discord_error", "")
         set_setting("discord_last_event_at", snapshot["updated_at"])
         set_setting("discord_event_count", int(get_setting("discord_event_count") or 0) + 1)
@@ -4484,6 +5075,9 @@ async def run_discord_presence(app: Application):
         if old.get("guild_id") not in (None, str(guild_id)):
             old = {}
         _save_json_setting("discord_voice_json", snapshot)
+        presence_now = _read_json_setting("discord_presence_json")
+        store_presence_event("voice", presence_now.get("status"), presence_now.get("activity_data") or [],
+                             channel_name if channel_id else None, snapshot["self_stream"], snapshot["self_video"])
         set_setting("discord_voice_last_event_at", now)
         set_setting("discord_voice_event_count", int(get_setting("discord_voice_event_count") or 0) + 1)
         if notify:
@@ -4540,15 +5134,15 @@ async def run_discord_presence(app: Application):
         await save_voice_snapshot(member.guild.id, after.channel, after, notify=True)
 
     @client.event
-    async def on_raw_presence_update(payload):
-        if int(payload.user_id) != target_user_id:
+    async def on_presence_update(before, after):
+        if int(after.id) != target_user_id:
             return
-        guild_id = getattr(payload, "guild_id", None)
+        guild_id = getattr(getattr(after, "guild", None), "id", None)
         if guild_id is None:
             return
         if allowed_guild_id is not None and int(guild_id) != allowed_guild_id:
             return
-        await record_presence(guild_id, payload.status, payload.activities, notify=True)
+        await record_presence(guild_id, after.status, after.activities, notify=True)
 
     try:
         await client.start(DISCORD_BOT_TOKEN, reconnect=True)
@@ -4603,7 +5197,7 @@ async def cmd_radar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         discord_line = "подключён, ожидает первого сообщения об активности"
     else:
         freshness = f"событие {discord_age} сек. назад" if discord_age <= 900 else f"последнее событие устарело ({discord_age // 60} мин. назад)"
-        status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "не в сети", "invisible": "статус скрыт"}
+        status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "офлайн или невидимый (Discord не различает)", "invisible": "невидимый (если явно передан источником)"}
         status_label = status_labels.get(str(snap.get("status", "")).lower(), "неизвестен")
         discord_line = f"подключён; {freshness}; статус: {status_label}; {activities[:220]}"
 
@@ -4683,7 +5277,7 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             data = json.loads(snap)
             acts = ", ".join(data.get("activities") or []) or "активность не отображается"
-            status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "не в сети", "invisible": "статус скрыт"}
+            status_labels = {"online": "в сети", "idle": "неактивен", "dnd": "не беспокоить", "offline": "офлайн или невидимый (Discord не различает)", "invisible": "невидимый (если явно передан источником)"}
             status_label = status_labels.get(str(data.get("status", "")).lower(), "неизвестен")
             summary = f"статус: {status_label}; {acts}"
         except json.JSONDecodeError:
@@ -4712,6 +5306,79 @@ async def cmd_discord(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Ошибка: {error[:240]}"
     )
 
+
+
+def panel_match_rows(page=0, period="all", hero="all", result="all", page_size=10):
+    if not Path(DB_PATH).is_file():
+        init_db()
+    else:
+        with connect_db() as probe:
+            tables={r[0] for r in probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "matches" not in tables:
+            init_db()
+    page=max(0,int(page)); clauses=["1=1"]; params=[]; now=datetime.now(LOCAL_TZ)
+    if period in {"day","week","month"}:
+        if period=="day": start=now.replace(hour=0,minute=0,second=0,microsecond=0)
+        elif period=="week": start=(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0)
+        else: start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+        clauses.append("start_time>=?"); params.append(int(start.timestamp()))
+    if hero not in (None,"","all"):
+        try: clauses.append("hero_id=?"); params.append(int(hero))
+        except (TypeError,ValueError): hero="all"
+    if result=="win": clauses.append("outcome=1")
+    elif result=="loss": clauses.append("outcome=2")
+    where=" AND ".join(clauses)
+    with connect_db() as conn:
+        total=int(conn.execute(f"SELECT COUNT(*) FROM matches WHERE {where}",params).fetchone()[0] or 0)
+        max_page=max(0,(total-1)//page_size)
+        page=min(page,max_page)
+        rows=conn.execute(f"SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,last_hits,denies,advanced_stats_json FROM matches WHERE {where} ORDER BY start_time DESC LIMIT ? OFFSET ?",params+[page_size,page*page_size]).fetchall()
+    return rows,total,page,max_page
+
+
+def panel_matches_view(page=0, period="all", hero="all", result="all"):
+    rows,total,page,max_page=panel_match_rows(page,period,hero,result)
+    labels={"all":"всё время","day":"сегодня","week":"неделя","month":"месяц"}
+    result_labels={"all":"любой результат","win":"победы","loss":"поражения"}
+    hero_label="любой герой"
+    if hero not in (None,"","all"):
+        try: hero_label=hero_name(int(hero))
+        except (TypeError,ValueError): pass
+    lines=["<b>🏆 ИСТОРИЯ МАТЧЕЙ ПЕТЕК</b>",f"Фильтр: {labels.get(period,'всё время')} · {result_labels.get(result,'любой результат')} · {html.escape(hero_label)}",f"Найдено: <b>{total}</b> · страница {page+1}/{max_page+1}",""]
+    if not rows:
+        lines.append("В сохранённой истории нет матчей под выбранные фильтры. Это не доказывает отсутствие игровой активности: история API может обновляться с задержкой.")
+    for i,r in enumerate(rows, page*10+1):
+        icon="🏆" if r[2]==1 else "💀" if r[2]==2 else "◈"
+        stamp=datetime.fromtimestamp(r[1],LOCAL_TZ).strftime("%d.%m · %H:%M")
+        hero_name_text=html.escape(hero_name(r[6]))
+        line=f"<b>{i}.</b> {icon} <b>{hero_name_text}</b> · <code>{r[3]}/{r[4]}/{r[5]}</code> · {duration_text(r[7])} · {stamp}"
+        extras=[]
+        if r[8]: extras.append(f"NW {int(r[8]):,}".replace(","," "))
+        if r[9]: extras.append(f"LH {r[9]}")
+        if r[10]: extras.append(f"Deny {r[10]}")
+        if extras: line += " · " + " / ".join(extras)
+        lines.append(line)
+    return "\n".join(lines),page,max_page
+
+
+def panel_matches_keyboard(page=0,max_page=0,period="all",hero="all",result="all"):
+    rows=[InlineKeyboardButton(("• " if period==v else "")+label,callback_data=f"panel:matches:{page}:{v}:{hero}:{result}") for v,label in (("day","День"),("week","Неделя"),("month","Месяц"),("all","Всё"))]
+    rows2=[InlineKeyboardButton(("• " if result==v else "")+label,callback_data=f"panel:matches:{page}:{period}:{hero}:{v}") for v,label in (("all","Все"),("win","Победы"),("loss","Поражения"))]
+    nav=[InlineKeyboardButton("⬅️ Предыдущие",callback_data=f"panel:matches:{max(0,page-1)}:{period}:{hero}:{result}"),InlineKeyboardButton("Следующие ➡️",callback_data=f"panel:matches:{min(max_page,page+1)}:{period}:{hero}:{result}")]
+    controls=[InlineKeyboardButton("🔄 Обновить",callback_data=f"panel:matches:{page}:{period}:{hero}:{result}"),InlineKeyboardButton("⌂ Штаб",callback_data="panel:home")]
+    with connect_db() as conn:
+        heroes=conn.execute("SELECT hero_id,name FROM hero_cache ORDER BY name LIMIT 45").fetchall()
+    hero_buttons=[InlineKeyboardButton(("✓ " if str(h[0])==str(hero) else "")+str(h[1])[:18],callback_data=f"panel:matches:{page}:{period}:{h[0] if str(h[0])!=str(hero) else 'all'}:{result}") for h in heroes]
+    keyboard=[rows,rows2]
+    if hero_buttons: keyboard.extend([hero_buttons[i:i+3] for i in range(0,len(hero_buttons),3)])
+    match_rows,_,_,_=panel_match_rows(page,period,hero,result)
+    for match in match_rows:
+        keyboard.append([
+            InlineKeyboardButton(f"🔎 Разбор #{match[0]}",callback_data=f"panel:review:{match[0]}"),
+            InlineKeyboardButton("🦸 Герой",callback_data=f"panel:matches:{page}:{period}:{match[6] if match[6] is not None else 'all'}:{result}"),
+        ])
+    keyboard.extend([nav,controls])
+    return InlineKeyboardMarkup(keyboard)
 
 
 def panel_keyboard(active="home"):
@@ -4778,12 +5445,15 @@ def panel_image_for(action):
 
 
 def panel_caption(text):
-    # Telegram photo captions are limited to 1024 characters.
+    # Telegram photo captions are limited to 1024 characters; never cut an HTML tag.
     text = str(text or "Панель временно не получила данные.")
     if len(text) <= 1000:
         return text
-    compact = text[:970].rsplit("\n", 1)[0]
-    return compact + "\n\n<i>Остальная информация доступна в командах бота.</i>"
+    plain = plain_from_telegram_html(text)
+    compact = plain[:930].rsplit("\n", 1)[0]
+    if not compact:
+        compact = plain[:930]
+    return html.escape(compact) + "\n\n<i>Остальная информация доступна в командах бота.</i>"
 
 
 class _PanelMessageProxy:
@@ -4864,9 +5534,36 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = query.message
     if message is None:
         return
-    action = (query.data or "panel:home").split(":", 1)[-1]
-    if action == "home":
+    parts = (query.data or "panel:home").split(":")
+    action = parts[1] if len(parts) > 1 else "home"
+    if action == "matches" and len(parts) >= 6:
+        try:
+            page=int(parts[2]); period=parts[3]; hero=parts[4]; result=parts[5]
+            text,page,max_page=panel_matches_view(page,period,hero,result)
+            keyboard=panel_matches_keyboard(page,max_page,period,hero,result)
+        except Exception:
+            log.exception("Ошибка построения страницы матчей")
+            text="<b>История матчей временно недоступна.</b> Попробуй обновить панель."
+            keyboard=panel_keyboard("matches")
+    elif action == "review" and len(parts) >= 3:
+        try:
+            match_id=int(parts[2])
+            text=build_match_detail_text(match_id)
+            keyboard=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ К матчам",callback_data="panel:matches:0:all:all:all")],
+                [InlineKeyboardButton("⌂ Штаб",callback_data="panel:home")],
+            ])
+        except (TypeError,ValueError):
+            text="<b>Не удалось открыть этот матч.</b>"
+            keyboard=panel_keyboard("review")
+    elif action == "home":
         text = panel_home_text()
+    elif action == "matches":
+        proxy = _PanelMessageProxy(message.chat_id)
+        fake_update = SimpleNamespace(effective_message=proxy, effective_chat=message.chat)
+        await cmd_matches(fake_update, context)
+        text = proxy.text or "<b>История матчей пока пуста.</b>"
+        keyboard = proxy.reply_markup or panel_keyboard("matches")
     elif action == "help":
         text = (
             "<b>❖ ПОЛЕВОЙ АРХИВ PETEK TRACKER</b>\n\n"
@@ -4879,7 +5576,8 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>Сигналы и механизмы</b>\n"
             "/activity — текущая игровая активность · /radar — все источники\n"
             "/discord — состояние Discord · /health — диагностика\n"
-            "/reports — сводки за день и история отправок\n"
+            "/reports — сводки за день и история отправок\\n"
+            "/reportnow — сформировать отчёт сейчас\\n"
             "/setgroup — подключить группу · /poke — позвать в игру · /roast — подколка\n"
             "/ai — проверить Groq · /forgetai — очистить контекст\n\n"
             "В группе ИИ отвечает только на прямое @упоминание бота — даже если после него нет текста.\n"
@@ -4905,7 +5603,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with open(target, "rb") as photo:
             await query.edit_message_media(
                 media=InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML"),
-                reply_markup=panel_keyboard(action),
+                reply_markup=(keyboard if 'keyboard' in locals() else panel_keyboard(action)),
             )
         set_setting(f"panel_message_id_{message.chat_id}", message.message_id)
     except BadRequest as exc:
@@ -4916,7 +5614,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             with open(target, "rb") as photo:
                 sent = await context.bot.send_photo(
                     chat_id=message.chat_id, photo=photo, caption=caption,
-                    parse_mode="HTML", reply_markup=panel_keyboard(action),
+                    parse_mode="HTML", reply_markup=(keyboard if 'keyboard' in locals() else panel_keyboard(action)),
                 )
             set_setting(f"panel_message_id_{message.chat_id}", sent.message_id)
             if message.chat.type in ("group", "supergroup"):
@@ -4930,6 +5628,24 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
         except Exception:
             log.exception("Не удалось обновить фотопанель")
+
+
+async def hide_temporary_notice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Delete only a temporary status notification created by this bot."""
+    query = update.callback_query
+    if query is None:
+        return
+    try:
+        await query.answer("Уведомление скрыто")
+    except Exception:
+        pass
+    message = query.message
+    if message is None:
+        return
+    try:
+        await context.bot.delete_message(chat_id=message.chat_id, message_id=message.message_id)
+    except Exception:
+        log.debug("Не удалось скрыть временное уведомление %s", getattr(message, "message_id", "?"))
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5027,17 +5743,17 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    rows = [r for r in fetch_recent_matches(5) if r[2] in (1, 2)]
-    if not rows:
-        await update.effective_message.reply_text("🎮 <b>Последние матчи</b>\n\nВ сохранённой истории пока нет подтверждённых результатов. Как только Deadlock API передаст матчи ПЕТЕК, они появятся здесь.", parse_mode="HTML")
-        return
-    lines = ["🎮 <b>Последние матчи ПЕТЕК</b>", ""]
-    for i, row in enumerate(rows, 1):
-        result = "🏆 Победа" if row[2] == 1 else "💀 Поражение"
-        stamp = datetime.fromtimestamp(row[1], LOCAL_TZ).strftime("%d.%m · %H:%M")
-        kda = f"{row[3]}/{row[4]}/{row[5]}"
-        lines.append(f"<b>{i}.</b> {result} · <code>{kda}</code> · {duration_text(row[7])}\n   <i>{stamp} · {html.escape(TIMEZONE_NAME)} · ID {html.escape(str(row[0]))}</i>")
-    await update.effective_message.reply_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+    page = 0
+    if context.args:
+        try:
+            page = max(0, int(context.args[0]))
+        except (TypeError, ValueError):
+            page = 0
+    text, page, max_page = panel_matches_view(page, "all", "all", "all")
+    await update.effective_message.reply_text(
+        text, parse_mode="HTML", disable_web_page_preview=True,
+        reply_markup=panel_matches_keyboard(page, max_page, "all", "all", "all"),
+    )
 
 
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5372,8 +6088,9 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "1) что повторяется; 2) сильная сторона; 3) главная зона роста; 4) две конкретные рекомендации. "
         "Сравни последние пять матчей с предыдущими пятью, только если обе выборки доступны. "
         "Используй player_damage как урон по героям, player_damage_taken как полученный урон, "
-        "net_worth как итоговый net worth/Souls. При наличии duration_seconds можно посчитать урон и net worth в минуту; "
-        "обозначай такие величины как расчётные показатели, а не как официальные оценки навыка. "
+        "net_worth — это финальный снимок Net Worth/Souls, а не заработанные за матч Souls. "
+        "Не дели итоговый Net Worth на длительность и не называй это Souls в минуту. "
+        "Урон по героям в минуту можно вычислять по duration_seconds, если обе величины доступны. "
         "Не путай урон по героям с уроном по крипам и объектам. "
         "Не выдумывай героя, предметы, урон, Souls, позиционирование, тайминги или причины смертей. "
         "Если поле отсутствует, не заменяй его нулём и не делай по нему вывод. "
@@ -5694,10 +6411,29 @@ async def post_init(app: Application):
     try:
         await app.bot.set_my_commands([
             BotCommand("panel", "Панель трекера"),
+            BotCommand("matches", "Матчи: история и фильтры"),
+            BotCommand("last", "Последний матч ПЕТЕК"),
+            BotCommand("stats", "Статистика Deadlock"),
+            BotCommand("review", "Разбор последних матчей"),
+            BotCommand("activity", "Текущая активность Steam/Discord"),
+            BotCommand("reports", "Статус ежедневных отчётов"),
+            BotCommand("reportnow", "Сформировать отчёт сейчас"),
+            BotCommand("health", "Диагностика источников"),
+            BotCommand("radar", "Состояние всех трекеров"),
+            BotCommand("discord", "Статус Discord"),
+            BotCommand("ai", "Проверить подключение ИИ"),
             BotCommand("help", "Как пользоваться ботом"),
         ])
     except Exception:
         log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
+    group_chat_id = get_setting("group_chat_id")
+    if group_chat_id and not get_setting(f"panel_message_id_{group_chat_id}"):
+        try:
+            fake_chat = SimpleNamespace(id=int(group_chat_id), type="supergroup")
+            await _cmd_panel_impl(SimpleNamespace(effective_chat=fake_chat), SimpleNamespace(bot=app.bot))
+        except Exception:
+            log.exception("Не удалось автоматически восстановить закреплённую панель группы")
+    app.bot_data["game_knowledge_task"] = asyncio.create_task(game_knowledge_loop(app))
     app.bot_data["poll_task"] = asyncio.create_task(poll_loop(app))
     app.bot_data["live_task"] = asyncio.create_task(live_match_loop(app))
     app.bot_data["recent_index_task"] = asyncio.create_task(recently_fetched_loop(app))
@@ -5713,7 +6449,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("poll_task", "live_task", "recent_index_task", "daily_digest_task", "reports_task",
+    for name in ("game_knowledge_task", "hero_cache_task", "poll_task", "live_task", "recent_index_task", "daily_digest_task", "reports_task",
                  "recovery_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
@@ -5740,6 +6476,7 @@ def main():
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("panel", cmd_panel))
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))
+    app.add_handler(CallbackQueryHandler(hide_temporary_notice, pattern=r"^notice:hide$"))
     app.add_handler(CallbackQueryHandler(match_detail_callback, pattern=r"^match:review:"))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
@@ -5760,6 +6497,7 @@ def main():
     app.add_handler(CommandHandler("discord", cmd_discord))
     app.add_handler(CommandHandler("health", cmd_health))
     app.add_handler(CommandHandler("reports", cmd_reports))
+    app.add_handler(CommandHandler("reportnow", cmd_reportnow))
     # Remove only Telegram's new-member service notice. Human messages and match data are untouched.
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, cleanup_new_member_notice))
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.

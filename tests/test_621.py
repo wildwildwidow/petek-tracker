@@ -165,18 +165,20 @@ finally:
 # Нет данных по показателю — None, а не ноль.
 assert bot.day_report_facts(date(2026, 6, 1))["souls_avg"] is None
 
-# --- 3. Нет матчей — отчёт не отправляется ------------------------------------
+# --- 3. Пустая история: информативный отчёт отправляется --------------------
 fresh_db()
 empty_day = date(2026, 7, 1)
 empty_facts = bot.day_report_facts(empty_day)
 assert empty_facts["total"] == 0
-assert bot.format_day_report(empty_facts, "final", "23:59") is None
+empty_report = bot.format_day_report(empty_facts, "final", "23:59")
+assert empty_report and "В сохранённой истории пока нет подтверждённых результатов" in empty_report
+assert "синхронизация API могла задержаться" in empty_report
 assert bot.enqueue_report_delivery("daily:final:2026-07-01", "daily_final", "2026-07-01", "23:59",
-                                   None, empty_facts) is True
-assert delivery_row("daily:final:2026-07-01")[0] == "empty"
+                                   empty_report, empty_facts) is True
+assert delivery_row("daily:final:2026-07-01")[0] == "pending"
 silent_bot = RecordingBot()
-assert asyncio.run(bot.process_report_deliveries(SimpleNamespace(bot=silent_bot))) == 0
-assert silent_bot.sent == []
+assert asyncio.run(bot.process_report_deliveries(SimpleNamespace(bot=silent_bot))) == 1
+assert len(silent_bot.sent) == 1 and "синхронизация API могла задержаться" in silent_bot.sent[0]["text"]
 
 # --- 4. Три отчёта за день, без повторов после «перезапуска» -------------------
 fresh_db()
@@ -352,15 +354,15 @@ with bot.connect_db() as conn:
     schema_version = conn.execute("SELECT value FROM settings WHERE key='schema_version'").fetchone()[0]
     chat_kept = conn.execute("SELECT value FROM settings WHERE key='group_chat_id'").fetchone()[0]
 assert {"first_seen_at", "notify_attempts", "notify_last_error"} <= columns
-assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", "source_health"} <= tables
+assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", "source_health", "game_knowledge"} <= tables
 assert legacy_row == (8, 4, 9, 1), legacy_row
-assert schema_version == "2"
+assert schema_version == "5"
 assert chat_kept == "-100777"
-backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.21-*"))
+backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.22 Premium-*"))
 assert backups, "перед миграцией должна создаваться резервная копия"
 # Повторная инициализация на уже обновлённой базе новых копий не создаёт.
 bot.init_db()
-assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.21-*"))) == len(backups)
+assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.22 Premium-*"))) == len(backups)
 
 # --- 11. Серии и личные рекорды: один раз на событие --------------------------
 fresh_db()
@@ -468,21 +470,21 @@ bot.REPORT_SLOT_CATCHUP_MINUTES = 0
 try:
     late_plan_time = datetime(2026, 5, 5, 23, 59, 30, tzinfo=bot.REPORT_TZ)
     asyncio.run(bot.plan_due_reports(late_plan_time))
-    assert delivery_row("daily:final:2026-05-05")[0] == "empty"
+    assert delivery_row("daily:final:2026-05-05")[0] == "pending"
     empty_bot = RecordingBot()
     empty_app = SimpleNamespace(bot=empty_bot)
-    assert asyncio.run(bot.process_report_deliveries(empty_app)) == 0
-    assert empty_bot.sent == []
-    # Итог был пустым, матч появился после полуночи — уходит один поздний итог.
+    assert asyncio.run(bot.process_report_deliveries(empty_app)) == 1
+    assert len(empty_bot.sent) == 1 and "синхронизация API могла задержаться" in empty_bot.sent[0]["text"]
+    # После пустого отчёта поздний матч оформляется отдельным дополнением.
     add_match(8101, msk(2026, 5, 5, 23, 50), 1, 8, 3, 5, net_worth=22000)
     next_morning = datetime(2026, 5, 6, 10, 0, tzinfo=bot.REPORT_TZ)
-    late_created = asyncio.run(bot.plan_late_finals(next_morning))
-    assert late_created == ["daily:final_late:2026-05-05"], late_created
-    assert asyncio.run(bot.plan_late_finals(next_morning)) == []
+    late_created = asyncio.run(bot.plan_final_supplements(next_morning))
+    assert len(late_created) == 1, late_created
+    assert asyncio.run(bot.plan_final_supplements(next_morning)) == []
     assert asyncio.run(bot.process_report_deliveries(empty_app)) == 1
     late_text = empty_bot.sent[-1]["text"]
-    assert "ИТОГИ ДНЯ" in late_text and "поздний итог" in late_text
-    assert delivery_row("daily:final_late:2026-05-05")[0] == "sent"
+    assert "Дополнение к итогам" in late_text and "новые матчи" in late_text
+    assert delivery_row("daily:supplement:2026-05-05:1")[0] == "sent"
     # Дополнение перечисляет только матчи, которых не было в последней сводке.
     add_match(8102, msk(2026, 5, 5, 23, 55), 2, 2, 6, 1, net_worth=9000)
     assert asyncio.run(bot.plan_final_supplements(next_morning)) == ["daily:supplement:2026-05-05:2"]
@@ -495,7 +497,7 @@ try:
     second_supplement = empty_bot.sent[-1]["text"]
     assert "новые матчи: <b>1</b>" in second_supplement, second_supplement
     # Итоговый отчёт за день так и не переотправляется.
-    assert delivery_row("daily:final:2026-05-05")[0] == "empty"
+    assert delivery_row("daily:final:2026-05-05")[0] == "sent"
     assert asyncio.run(bot.plan_final_supplements(next_morning)) == []
 finally:
     bot.REPORT_SLOT_CATCHUP_MINUTES = saved_catchup
@@ -565,3 +567,250 @@ assert day_two["match_ids"] == [8202], day_two["match_ids"]
 shutil.rmtree(TMP_ROOT, ignore_errors=True)
 print("OK: 6.21 отчёты по Europe/Moscow, идемпотентность, retry, uncertain, supplement, "
       "восстановление матчей, миграция 6.20, серии/рекорды, защита ИИ-комментария, разбор матча, статусы источников")
+
+
+# --- 6.22 Premium: hero metadata cache and honest empty reports ----------------
+fresh_db()
+assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
+class HeroResponse:
+    def raise_for_status(self): pass
+    def json(self):
+        return [{"id": 4, "name": "Infernus"}, {"id": 7, "name": "Seven"}]
+class HeroClient:
+    async def get(self, url):
+        assert url.endswith("/v1/assets/heroes")
+        return HeroResponse()
+assert asyncio.run(bot.refresh_hero_cache(HeroClient(), force=True)) == 2
+assert bot.hero_name(4) == "Infernus"
+assert bot.hero_name(7) == "Seven"
+assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
+assert bot.format_day_report(bot.day_report_facts(date(2026, 12, 1)), "final", "23:59")
+
+# --- 6.22 Premium+: versioned game knowledge, safe AI tools and 10-match paging ---
+# Knowledge records are stored as source payloads, and a failed category must not
+# erase its last successful cache.
+fresh_db()
+records = bot._knowledge_records("items", [{"id": 101, "name": "Basic Magazine", "description": "sample"}])
+assert records and records[0][0:3] == ("items", "101", "Basic Magazine")
+class KnowledgeResponse:
+    def __init__(self, payload=None, error=False): self.payload, self.error = payload, error
+    def raise_for_status(self):
+        if self.error: raise RuntimeError("synthetic API outage")
+    def json(self): return self.payload
+class KnowledgeClient:
+    async def get(self, url):
+        if url.endswith("/assets/items"):
+            return KnowledgeResponse([{"id": 101, "name": "Basic Magazine", "description": "cached"}])
+        if url.endswith("/assets/modifiers"):
+            return KnowledgeResponse(error=True)
+        return KnowledgeResponse([{"id": 1, "name": url.rsplit("/", 1)[-1]}])
+knowledge_result = asyncio.run(bot.refresh_game_knowledge(KnowledgeClient(), force=True))
+assert knowledge_result["updated"] > 0 and any(x["category"] == "modifiers" for x in knowledge_result["failed"])
+found_knowledge = bot.search_game_knowledge("Basic Magazine")
+assert found_knowledge and found_knowledge[0]["data"]["description"] == "cached"
+
+# Read-only AI tools must return database-backed values, never fabricated metrics.
+add_match(99001, msk(2026, 12, 15, 12, 0), 1, 7, 3, 11, net_worth=24000,
+          advanced={"player_damage": 31000, "player_healing": 1200}, duration=2100)
+with bot.connect_db() as conn:
+    conn.execute("INSERT OR REPLACE INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(?,?,?,?)",
+                 (4, "Infernus", "{}", bot._utc_now()))
+    conn.execute("UPDATE matches SET hero_id=4,start_time=? WHERE match_id=99001", (msk(2026, 12, 15, 14, 0),))
+    conn.commit()
+recent_tool = bot.execute_tracker_tool("tracker_get_recent_matches", {"limit": 5})
+assert recent_tool[0]["match_id"] == 99001 and recent_tool[0]["hero"] == "Infernus"
+assert recent_tool[0]["advanced_stats"]["player_damage"] == 31000
+compare_tool = bot.execute_tracker_tool("tracker_compare_matches", {"limit": 5})
+assert compare_tool["total"] >= 1 and compare_tool["matches"][0]["hero"] == "Infernus"
+assert bot.execute_tracker_tool("tracker_search_game_knowledge", {"query": "Basic Magazine"})
+
+# 10-item pagination and result/hero filters.
+for idx in range(2, 14):
+    add_match(99000 + idx, msk(2026, 12, 15, 13, idx), 1 if idx % 2 else 2, idx, 2, 4, duration=1500)
+rows0, total0, page0, max_page0 = bot.panel_match_rows(0, "all", "all", "all")
+rows1, total1, page1, max_page1 = bot.panel_match_rows(1, "all", "all", "all")
+assert len(rows0) == 10 and len(rows1) >= 3 and total0 == total1 >= 13
+assert page0 == 0 and page1 == 1 and max_page0 == max_page1 >= 1
+win_rows, win_total, _, _ = bot.panel_match_rows(0, "all", "all", "win")
+assert win_total < total0 and all(row[2] == 1 for row in win_rows)
+hero_rows, hero_total, _, _ = bot.panel_match_rows(0, "all", "4", "all")
+assert hero_total == 1 and hero_rows[0][6] == 4
+page_text, _, _ = bot.panel_matches_view(0, "all", "all", "all")
+assert "Infernus" in page_text and "K/D/A" not in page_text
+markup = bot.panel_matches_keyboard(0, 1, "all", "all", "all")
+assert any(button.callback_data.startswith("panel:matches:1:") for row in markup.inline_keyboard for button in row)
+
+# Tool-call loop: the model requests a whitelisted read tool, receives its result,
+# then produces a user-facing final answer. No arbitrary Python/SQL is executable.
+class _FakeGroqResponse:
+    status_code = 200
+    def __init__(self, payload): self._payload = payload
+    def raise_for_status(self): pass
+    def json(self): return self._payload
+class _FakeGroqClient:
+    def __init__(self, *args, **kwargs): self.calls = 0
+    async def __aenter__(self): return self
+    async def __aexit__(self, *args): pass
+    async def post(self, url, headers=None, json=None):
+        self.calls += 1
+        if self.calls == 1:
+            return _FakeGroqResponse({"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"tracker_get_recent_matches","arguments":'{"limit":1}'}}]}}]})
+        assert any(m.get("role") == "tool" and "99001" in m.get("content", "") for m in json["messages"])
+        return _FakeGroqResponse({"choices":[{"message":{"content":"Последний сохранённый матч найден."}}]})
+old_async_client = bot.httpx.AsyncClient
+old_groq_key = bot.GROQ_API_KEY
+bot.GROQ_API_KEY = "synthetic-test-key"
+bot.httpx.AsyncClient = _FakeGroqClient
+try:
+    final_tool_answer = asyncio.run(bot.groq_tracker_completion([{"role":"user","content":"покажи последний матч"}]))
+    assert final_tool_answer == "Последний сохранённый матч найден."
+finally:
+    bot.httpx.AsyncClient = old_async_client
+    bot.GROQ_API_KEY = old_groq_key
+
+print("OK: 6.22 game-knowledge cache, API category fallback, read-only AI tools, match pagination and Groq tool-call roundtrip")
+
+# --- Discord transition journal: actual state changes only; gateway loss is not offline ---
+fresh_db()
+add_match(99111, msk(2026, 12, 16, 10, 0), 1, 9, 2, 7)
+with bot.connect_db() as conn:
+    conn.execute("INSERT INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(4,'Infernus','{}',?)", (bot._utc_now(),))
+    conn.execute("UPDATE matches SET hero_id=4 WHERE match_id=99111")
+    conn.commit()
+assert bot.store_presence_event("discord", "online", [{"name":"Deadlock","type":"playing"}]) is True
+assert bot.store_presence_event("discord", "online", [{"name":"Deadlock","type":"playing"}]) is False
+assert bot.store_presence_event("discord", "dnd", [{"name":"Deadlock","type":"playing"}]) is True
+assert bot.store_presence_event("voice", "dnd", [{"name":"Deadlock","type":"playing"}], "General", True, True) is True
+presence_history = bot.execute_tracker_tool("tracker_get_presence_history", {"limit":10})
+assert len(presence_history["events"]) == 3
+assert presence_history["last_confirmed_online_event"]["status"] == "dnd"
+assert presence_history["events"][0]["camera"] is True
+assert "Потеря Gateway не считается выходом" in presence_history["warning"]
+hero_stats_tool = bot.execute_tracker_tool("tracker_get_hero_stats", {})
+assert hero_stats_tool and hero_stats_tool[0]["hero"] == "Infernus"
+notification_status = bot.execute_tracker_tool("tracker_get_notification_status", {})
+assert "pending_match_notifications" in notification_status and "recent_reports" in notification_status
+
+print("OK: Discord transition journal, no duplicate presence events, camera/screen share, hero analytics and notification diagnostics")
+
+# --- Live Deadlock API analytics tools: player hero stats and meta builds are on-demand/cached ---
+fresh_db()
+add_match(99001, msk(2026, 12, 15, 14, 0), 1, 7, 3, 11, net_worth=24000,
+          advanced={"player_damage": 31000, "player_healing": 1200}, duration=2100)
+with bot.connect_db() as conn:
+    conn.execute("INSERT INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(4,'Infernus','{}',?)", (bot._utc_now(),))
+    conn.execute("INSERT INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(7,'Seven','{}',?)", (bot._utc_now(),))
+    conn.execute("UPDATE matches SET hero_id=4 WHERE match_id=99001")
+    conn.commit()
+class _ApiResponse:
+    def __init__(self, payload): self.payload=payload
+    def raise_for_status(self): pass
+    def json(self): return self.payload
+class _DeadlockAnalyticsClient:
+    calls=[]
+    def __init__(self,*args,**kwargs): pass
+    async def __aenter__(self): return self
+    async def __aexit__(self,*args): pass
+    async def get(self,url,params=None):
+        self.calls.append((url,params))
+        if url.endswith("/v1/players/hero-stats"):
+            return _ApiResponse([{"hero_id":4,"matches_played":20,"wins":13,"kills":150,"deaths":80,"assists":210,"damage_per_min":900,"networth_per_min":650,"denies_per_min":0.4}])
+        if url.endswith("/v1/analytics/hero-build-stats"):
+            return _ApiResponse([{"hero_id":4,"hero_build_id":555,"matches":25,"wins":16,"losses":9,"players":12,"total_kills":200,"total_net_worth":500000}])
+        if url.endswith("/v1/builds/4/555"):
+            return _ApiResponse({"hero_build":{"name":"Infernus test build","details":{"mod_categories":[]}}})
+        if url.endswith("/v1/analytics/hero-counter-stats"):
+            return _ApiResponse([{"hero_id":4,"enemy_hero_id":7,"matches_played":40,"wins":18,"kills":300,"deaths":350,"networth":25000,"obj_damage":9000}])
+        if url.endswith("/v1/analytics/hero-synergy-stats"):
+            return _ApiResponse([{"hero_id1":4,"hero_id2":7,"matches_played":30,"wins":20}])
+        raise AssertionError(url)
+old_api_client=bot.httpx.AsyncClient
+bot.httpx.AsyncClient=_DeadlockAnalyticsClient
+try:
+    player_heroes=asyncio.run(bot.execute_tracker_tool_async("tracker_fetch_player_hero_stats",{}))
+    assert player_heroes["heroes"][0]["hero"] == "Infernus"
+    assert player_heroes["heroes"][0]["winrate"] == 65.0
+    calls_after_first=len(_DeadlockAnalyticsClient.calls)
+    cached_heroes=asyncio.run(bot.execute_tracker_tool_async("tracker_fetch_player_hero_stats",{}))
+    assert cached_heroes["age_seconds"] >= 0 and len(_DeadlockAnalyticsClient.calls)==calls_after_first
+    meta_builds=asyncio.run(bot.execute_tracker_tool_async("tracker_get_meta_builds",{"hero_id":4,"min_matches":10}))
+    assert meta_builds["builds"][0]["winrate"] == 64.0
+    assert meta_builds["builds"][0]["build_details"]["hero_build"]["name"] == "Infernus test build"
+    counters=asyncio.run(bot.execute_tracker_tool_async("tracker_get_counter_stats",{"hero_id":4}))
+    assert counters["results"][0]["enemy_hero"] == "Seven" and counters["results"][0]["winrate"] == 45.0
+    synergies=asyncio.run(bot.execute_tracker_tool_async("tracker_get_synergy_stats",{"hero_id":4}))
+    assert synergies["results"][0]["ally_hero"] == "Seven" and synergies["results"][0]["winrate"] == round(20/30*100,1)
+finally:
+    bot.httpx.AsyncClient=old_api_client
+
+match_detail_tool=bot.execute_tracker_tool("tracker_get_match_details",{"match_id":99001})
+assert match_detail_tool["hero"] == "Infernus" and match_detail_tool["advanced_stats"]["player_damage"] == 31000
+assert any(button.callback_data.startswith("panel:review:") for row in markup.inline_keyboard for button in row)
+print("OK: live player hero-stat API, meta-build endpoint, cache, build detail, match detail tool and panel drill-down actions")
+
+# --- Telegram UX: /reportnow flushes immediately and temporary notices alone can be hidden ---
+fresh_db()
+manual_sent=[]
+class _ManualReportBot:
+    async def send_message(self, **kwargs):
+        manual_sent.append(kwargs)
+        return SimpleNamespace(message_id=len(manual_sent))
+class _ManualReportMessage:
+    def __init__(self): self.replies=[]
+    async def reply_text(self,text,**kwargs): self.replies.append(text)
+manual_message=_ManualReportMessage()
+manual_chat=SimpleNamespace(id=-100500,type="supergroup")
+manual_context=SimpleNamespace(bot=_ManualReportBot(),args=[])
+asyncio.run(bot.cmd_reportnow(SimpleNamespace(effective_chat=manual_chat,effective_message=manual_message),manual_context))
+assert manual_sent and "В сохранённой истории пока нет подтверждённых результатов" in manual_sent[0]["text"]
+assert any("отправлен" in reply for reply in manual_message.replies)
+
+hidden=[]
+class _HideBot:
+    async def delete_message(self,**kwargs): hidden.append(kwargs)
+class _HideQuery:
+    data="notice:hide"
+    message=SimpleNamespace(chat_id=-100500,message_id=123)
+    async def answer(self,*args,**kwargs): pass
+asyncio.run(bot.hide_temporary_notice(SimpleNamespace(callback_query=_HideQuery()),SimpleNamespace(bot=_HideBot())))
+assert hidden == [{"chat_id":-100500,"message_id":123}]
+print("OK: /reportnow immediate delivery and hide-only temporary notification callback")
+
+# Deadlock API load-shedding retry honors Retry-After and succeeds on the next attempt.
+class _RetryResponse:
+    def __init__(self,status): self.status_code=status; self.headers={"retry-after":"1"}
+    def raise_for_status(self):
+        if self.status_code >= 400: raise RuntimeError(f"HTTP {self.status_code}")
+class _RetryClient:
+    def __init__(self): self.calls=0
+    async def get(self,url,params=None):
+        self.calls+=1
+        return _RetryResponse(503 if self.calls==1 else 200)
+old_sleep=bot.asyncio.sleep
+async def _no_wait(_): return None
+bot.asyncio.sleep=_no_wait
+try:
+    retry_client=_RetryClient()
+    retry_response=asyncio.run(bot.deadlock_api_get(retry_client,"https://api.deadlock-api.com/test"))
+    assert retry_response.status_code==200 and retry_client.calls==2
+finally:
+    bot.asyncio.sleep=old_sleep
+print("OK: Deadlock API 503 retry-after recovery")
+
+# --- Actual 6.21 schema upgrade path: old match and AI history survive schema v5 ---
+legacy_621_path=fresh_db()
+add_match(99221,msk(2026,12,15,19,0),1,6,2,8,net_worth=22000)
+with bot.connect_db() as conn:
+    conn.execute("INSERT INTO ai_messages(chat_id,role,content,created_at) VALUES('private-1','user','legacy AI history',123456)")
+    conn.execute("DROP TABLE IF EXISTS game_knowledge")
+    conn.execute("DROP TABLE IF EXISTS presence_events")
+    conn.execute("DROP TABLE IF EXISTS hero_cache")
+    conn.execute("UPDATE settings SET value='2' WHERE key='schema_version'")
+    conn.commit()
+bot.init_db()
+with bot.connect_db() as conn:
+    assert conn.execute("SELECT kills,deaths,assists FROM matches WHERE match_id=99221").fetchone()==(6,2,8)
+    assert conn.execute("SELECT content FROM ai_messages WHERE chat_id='private-1'").fetchone()[0]=="legacy AI history"
+    assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"hero_cache","game_knowledge","presence_events"}
+assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.22 Premium-*"))
+print("OK: 6.21 schema v2 -> 6.22 schema v5 backup and history preservation")
