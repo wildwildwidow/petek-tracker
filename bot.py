@@ -38,7 +38,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "8.0 Mini App Edition"
+BOT_VERSION = "8.1 Arena Edition"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -5620,7 +5620,7 @@ def panel_keyboard(active="home"):
 
 def panel_home_text():
     current = render_activity_summary(current_activity_snapshot()) or "Нет подтверждённой активности."
-    return ("<b>✦ PETEK TRACKER 8.0</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
+    return ("<b>✦ PETEK TRACKER 8.1</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
             + html.escape(current[:350]) + "\n\nМатчи, Ranked, аналитика и прожарки — в приложении. "
             "ИИ также доступен через личный диалог.\n")
 

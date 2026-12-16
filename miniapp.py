@@ -39,7 +39,7 @@ async def command(update, context):
     if not context.application.bot_data.get('miniapp_runner'):
         await update.effective_message.reply_text('Веб-сервер Mini App не запущен. Проверь Deploy Logs Railway.'); return
     if update.effective_chat.type=='private':
-        await update.effective_message.reply_text('🟣 PETEK TRACKER 8.0',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
+        await update.effective_message.reply_text('🟣 PETEK TRACKER 8.1',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
     else:
         me=await context.bot.get_me()
         await update.effective_message.reply_text('Открой PETEK TRACKER:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=main_link(me.username))]]))
@@ -52,7 +52,9 @@ def snapshot(conn, endpoint, entity):
 
 def summary(rows):
     wins=sum(r['outcome']==1 for r in rows); losses=sum(r['outcome']==2 for r in rows)
-    return dict(games=len(rows),wins=wins,losses=losses,wr=round(100*wins/(wins+losses),1) if wins+losses else None)
+    known=[r for r in rows if all(r.get(k) is not None for k in ('kills','deaths','assists'))]
+    kda=round(sum(r['kills']+r['assists'] for r in known)/max(1,sum(r['deaths'] for r in known)),2) if known else None
+    return dict(kda=kda,games=len(rows),wins=wins,losses=losses,wr=round(100*wins/(wins+losses),1) if wins+losses else None)
 
 def dashboard(b, mode, days, page=0):
     where,args=mode_stats.condition(mode)
