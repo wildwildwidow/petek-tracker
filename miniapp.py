@@ -42,6 +42,18 @@ def url():
     parsed = urlsplit(address)
     return address.rstrip('/') if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password else ''
 
+def website_url():
+    address = url()
+    return address + "/web" if address else ""
+
+async def website_command(update, context):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    address = website_url()
+    if not address:
+        await update.effective_message.reply_text("Сайт пока не настроен.")
+        return
+    await update.effective_message.reply_text("🌐 Petek Tracker — статистика, матчи и ИИ без регистрации.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Открыть сайт", url=address)]]))
+
 def main_link(username, match_id=None):
     return f"https://t.me/{username}?startapp" + (f"=match_{int(match_id)}" if match_id else '')
 
@@ -53,10 +65,10 @@ async def command(update, context):
     if not context.application.bot_data.get('miniapp_runner'):
         await update.effective_message.reply_text('Веб-сервер Mini App не запущен. Проверь Deploy Logs Railway.'); return
     if update.effective_chat.type=='private':
-        await update.effective_message.reply_text('🟣 PETEK TRACKER 9.2',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
+        await update.effective_message.reply_text('🟣 PETEK TRACKER 9.3',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))],[InlineKeyboardButton('🌐 Открыть сайт',url=website_url())]]))
     else:
         me=await context.bot.get_me()
-        await update.effective_message.reply_text('Открой PETEK TRACKER:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=main_link(me.username))]]))
+        await update.effective_message.reply_text('Открой PETEK TRACKER:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=main_link(me.username))],[InlineKeyboardButton('🌐 Открыть сайт',url=website_url())]]))
 
 def snapshot(conn, endpoint, entity):
     try:

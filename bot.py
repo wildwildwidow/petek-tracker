@@ -38,7 +38,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "9.2 Web Polish"
+BOT_VERSION = "9.3 Web Experience"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -5596,10 +5596,11 @@ def panel_matches_keyboard(page=0,max_page=0,period="all",hero="all",result="all
 
 
 def panel_keyboard(active="home"):
-    from miniapp import main_link
+    from miniapp import main_link, website_url
     username = str(BOT_USERNAME or "PetekTrackerBot").strip().lstrip("@")
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🟣 Открыть PETEK TRACKER", url=main_link(username))],
+        *([[InlineKeyboardButton("🌐 Открыть сайт", url=website_url())]] if website_url() else []),
         [InlineKeyboardButton("◉ Статус", callback_data="panel:health"),
          InlineKeyboardButton("✦ ИИ", url=f"https://t.me/{username}?start=ai")],
         [InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
@@ -5608,7 +5609,7 @@ def panel_keyboard(active="home"):
 
 def panel_home_text():
     current = render_activity_summary(current_activity_snapshot()) or "Нет подтверждённой активности."
-    return ("<b>✦ PETEK TRACKER 8.1</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
+    return ("<b>✦ PETEK TRACKER 9.3</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
             + html.escape(current[:350]) + "\n\nМатчи, Ranked, аналитика и прожарки — в приложении. "
             "ИИ также доступен через личный диалог.\n")
 
@@ -7333,6 +7334,7 @@ async def post_init(app: Application):
         commands = [
             BotCommand("start", "Открыть главное меню"),
             BotCommand("miniapp", "Открыть Tracker Mini App"),
+            BotCommand("site", "Открыть сайт трекера"),
             BotCommand("status", "Что сейчас происходит"),
             BotCommand("ai", "Задать вопрос ИИ"),
         ]
@@ -7400,6 +7402,7 @@ def main():
     )
     import miniapp
     app.add_handler(CommandHandler("miniapp", cmd_miniapp, block=False))
+    app.add_handler(CommandHandler(["site", "web"], miniapp.website_command, block=False))
     app.add_handler(CommandHandler(["miniup", "app"], cmd_miniapp, block=False))
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("panel", cmd_panel))
