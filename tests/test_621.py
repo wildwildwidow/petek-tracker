@@ -826,3 +826,12 @@ with bot.connect_db() as conn:
     assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"hero_cache","game_knowledge","presence_events"}
 assert list(legacy_621_path.parent.glob(legacy_621_path.name+f".bak-{bot.BOT_VERSION}-*"))
 print("OK: 6.21 schema v2 -> 6.22 schema v5 backup and history preservation")
+
+# --- Last-hit / Souls separation regression -----------------------------------
+assert bot.normalize_last_hits(401, 2400, 55192) == 401
+assert bot.normalize_last_hits(55192, 2400, 55192) is None
+assert bot.normalize_last_hits(55192, 2400, 0) is None
+assert bot.normalize_last_hits(0, 2400, 55192) == 0
+assert bot.normalize_last_hits(None, 2400, 55192) is None
+assert bot.normalize_last_hits(True, 2400, 55192) is None
+assert bot.normalize_last_hits(150, 2400, 55192) == 150

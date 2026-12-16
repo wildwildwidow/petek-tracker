@@ -489,13 +489,19 @@ async def test_panel_transitions():
                 async def edit_message_media(self, **kwargs): captured.update(kwargs)
             update = SimpleNamespace(callback_query=Query())
             await bot.panel_callback(update, SimpleNamespace(bot=FakeBot()))
-            assert captured.get("reply_markup") == "keyboard", (action, captured)
+            if action == "deadchaps":
+                markup = captured.get("reply_markup")
+                callbacks = {b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data}
+                assert "panel:dcprofile" in callbacks and "panel:dcmatches:0:all" in callbacks, callbacks
+            else:
+                assert captured.get("reply_markup") == "keyboard", (action, captured)
             assert captured.get("media") is not None, action
             assert saved.get("panel_message_id_123") == "456"
             assert "ИИ-чат" not in captured["media"].caption
             if action == "home": assert "HOME VIEW" in captured["media"].caption
             elif action == "help": assert "/matches" in captured["media"].caption and "/status" in captured["media"].caption
             elif action == "health": assert "VIEW status" in captured["media"].caption
+            elif action == "deadchaps": assert "DeadChaps" in captured["media"].caption
             else: assert f"VIEW {action}" in captured["media"].caption
     finally:
         bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text = old_keyboard, old_media, old_set, old_home

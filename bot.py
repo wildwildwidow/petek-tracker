@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.29 Purple UX"
+BOT_VERSION = "6.31 Final"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -446,6 +446,7 @@ def init_db():
             (str(SCHEMA_VERSION),),
         )
         conn.commit()
+    sanitize_legacy_last_hits()
 
 
 def get_setting(key):
@@ -1901,6 +1902,58 @@ def match_review_text():
     )
 
 
+def normalize_last_hits(value, duration_s=None, net_worth=None):
+    """Return a plausible Deadlock last-hit count, never a Souls/Net Worth value.
+
+    Match-history `last_hits` is the canonical trooper last-hit field. Net Worth is
+    a separate currency-like total and commonly reaches tens of thousands; reject
+    values that look like that field was accidentally copied into last_hits.
+    Missing/invalid values stay unknown (None), not zero.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = int(value)
+    if number < 0:
+        return None
+    if number == 0:
+        return 0
+    if isinstance(net_worth, (int, float)) and not isinstance(net_worth, bool):
+        if int(net_worth) >= 1000 and number == int(net_worth):
+            return None
+    # A generous ceiling based on match length catches unit/column mix-ups while
+    # allowing unusually long games and exceptional farming performances.
+    try:
+        duration = int(duration_s or 0)
+    except (TypeError, ValueError, OverflowError):
+        duration = 0
+    ceiling = max(250, min(2000, int(max(duration, 0) * 0.75) + 100)) if duration else 1000
+    if number > ceiling:
+        return None
+    return number
+
+
+def sanitize_legacy_last_hits():
+    """Back up once, then clear historical last_hits values that are actually Souls."""
+    with connect_db() as conn:
+        rows = conn.execute(
+            "SELECT match_id,duration,net_worth,last_hits FROM matches WHERE last_hits>0"
+        ).fetchall()
+    corrections = []
+    for match_id, duration, net_worth, last_hits in rows:
+        if normalize_last_hits(last_hits, duration, net_worth) is None:
+            corrections.append((int(match_id),))
+    if not corrections:
+        return 0
+    if backup_database("last_hits_cleanup") is None:
+        log.error("Подозрительные Last Hits найдены (%s), но резервная копия не создана; значения не менялись", len(corrections))
+        return 0
+    with connect_db() as conn:
+        conn.executemany("UPDATE matches SET last_hits=0 WHERE match_id=?", corrections)
+        conn.commit()
+    log.warning("Очищены недостоверные Last Hits в %s старых матчах; Net Worth/Souls сохранён отдельно", len(corrections))
+    return len(corrections)
+
+
 def insert_match(match):
     """Upsert match facts without erasing known values when an API payload is partial."""
     match_id = int(match["match_id"])
@@ -1928,6 +1981,12 @@ def insert_match(match):
         start_time = value("start_time", "start_time", 0, int)
         if start_time <= 0:
             raise ValueError(f"Некорректное start_time для матча {match_id}")
+        match_duration = value("match_duration_s", "duration", 0, int)
+        net_worth_value = value("net_worth", "net_worth", 0, int)
+        raw_last_hits = match.get("last_hits")
+        if raw_last_hits is None:
+            raw_last_hits = old.get("last_hits")
+        last_hits_value = normalize_last_hits(raw_last_hits, match_duration, net_worth_value)
         conn.execute("""
             INSERT INTO matches
             (match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,notified,
@@ -1959,9 +2018,9 @@ def insert_match(match):
             value("player_deaths", "deaths", 0, int),
             value("player_assists", "assists", 0, int),
             value("hero_id", "hero_id", None, int),
-            value("match_duration_s", "duration", 0, int),
-            value("net_worth", "net_worth", 0, int),
-            value("last_hits", "last_hits", 0, int),
+            match_duration,
+            net_worth_value,
+            last_hits_value if last_hits_value is not None else 0,
             value("denies", "denies", 0, int),
             value("hero_level", "hero_level", 0, int),
             value("game_mode", "game_mode", None, None),
@@ -3581,10 +3640,21 @@ def evaluate_match_milestones(match_id):
     def metric_value(stats_row, key_name):
         advanced = _advanced_stats_from_row(stats_row[8])
         if key_name in {"net_worth", "last_hits"}:
-            column_value = stats_row[6] if key_name == "net_worth" else stats_row[7]
-            value = advanced.get(key_name)
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-                value = column_value
+            # Current row: duration/net_worth/last_hits at 6/7/8. History row:
+            # net_worth/last_hits at 6/7. Keep both query layouts explicit.
+            has_duration = len(stats_row) >= 10
+            if key_name == "net_worth":
+                column_value = stats_row[7] if has_duration else stats_row[6]
+                value = advanced.get(key_name)
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                    value = column_value
+                return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+            column_value = stats_row[8] if has_duration else stats_row[7]
+            duration_value = stats_row[6] if has_duration else None
+            net_worth_value = stats_row[7] if has_duration else stats_row[6]
+            value = normalize_last_hits(advanced.get(key_name), duration_value, net_worth_value)
+            if value is None:
+                value = normalize_last_hits(column_value, duration_value, net_worth_value)
             return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
         value = advanced.get(key_name)
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
@@ -5665,6 +5735,93 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.exception("Не удалось сообщить об ошибке /panel")
 
 
+def deadchaps_keyboard(section="home", page=0, mode="all"):
+    rows = []
+    if section == "home":
+        rows += [
+            [InlineKeyboardButton("👤 Мой профиль", callback_data="panel:dcprofile"), InlineKeyboardButton("🏆 Мои матчи", callback_data="panel:dcmatches:0:all")],
+            [InlineKeyboardButton("📊 Статистика", callback_data="panel:dcprofile"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:deadchaps")],
+        ]
+    elif section == "profile":
+        rows += [[InlineKeyboardButton("🏆 История матчей", callback_data="panel:dcmatches:0:all"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:dcprofile")]]
+    elif section == "matches":
+        rows += [[InlineKeyboardButton(("• " if mode == v else "") + label, callback_data=f"panel:dcmatches:0:{v}") for v,label in (("all","Все"),("ranked","Ранг"),("unranked","Обычные"))]]
+        rows += [[InlineKeyboardButton("⬅️", callback_data=f"panel:dcmatches:{max(0,page-1)}:{mode}"), InlineKeyboardButton(f"Стр. {page+1}", callback_data=f"panel:dcmatches:{page}:{mode}"), InlineKeyboardButton("➡️", callback_data=f"panel:dcmatches:{page+1}:{mode}")]]
+        rows += [[InlineKeyboardButton("👤 Профиль", callback_data="panel:dcprofile"), InlineKeyboardButton("🔄 Обновить", callback_data=f"panel:dcmatches:{page}:{mode}")]]
+    elif section == "match":
+        rows += [[InlineKeyboardButton("⬅️ К матчам", callback_data="panel:dcmatches:0:all"), InlineKeyboardButton("🟣 DeadChaps", callback_data="panel:deadchaps")]]
+    rows += [[InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")]]
+    return InlineKeyboardMarkup(rows)
+
+
+async def deadchaps_panel_view(action, page=0, mode="all", match_id=None):
+    if not DEADCHAPS_API_KEY:
+        return "<b>DeadChaps не подключён.</b> Администратору нужно добавить API-ключ.", deadchaps_keyboard()
+    client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
+    try:
+        if action in {"deadchaps", "dcprofile"}:
+            me = await asyncio.wait_for(client.me(), timeout=18)
+            scopes = me.get("scopes") or []
+            lines = ["🟣 <b>DEADCHAPS</b>", f"Тариф: <b>{html.escape(str(me.get('tier') or '—'))}</b> · запросов осталось: <b>{html.escape(str(me.get('remaining', '—')))}</b>", "", "<b>ВОЗМОЖНОСТИ</b>"]
+            for scope,label in (("players.profile","Профиль"),("matches.read","История матчей"),("lobby.read","Анализ лобби"),("winchance.read","Win Chance"),("drafts.write","Драфты")):
+                lines.append(("🟢 " if scope in scopes else "⚪ ") + label)
+            if action == "dcprofile":
+                if "players.profile" in scopes:
+                    player = await asyncio.wait_for(client.player(ACCOUNT_ID), timeout=18)
+                    lines += ["", "<b>МОЙ ПРОФИЛЬ</b>", format_player_summary(player)]
+                else: lines += ["", "Профиль не входит в доступ API-ключа."]
+                return "\n".join(lines)[:3800], deadchaps_keyboard("profile")
+            return "\n".join(lines) + "\n\nВыбери, что открыть:", deadchaps_keyboard("home")
+        if action == "dcmatches":
+            me = await asyncio.wait_for(client.me(), timeout=18)
+            if "matches.read" not in (me.get("scopes") or []):
+                return "История матчей недоступна: у API-ключа нет разрешения matches.read.", deadchaps_keyboard()
+            payload = await asyncio.wait_for(client.player_matches(ACCOUNT_ID, limit=50, mode=mode), timeout=20)
+            matches = payload.get("matches") or []
+            chunk = matches[page*6:(page+1)*6]
+            if not chunk and page > 0:
+                page = max(0, (len(matches)-1)//6); chunk = matches[page*6:(page+1)*6]
+            lines = [f"🏆 <b>МОИ МАТЧИ</b> · {html.escape(mode)}", f"Найдено: {len(matches)} · страница {page+1}", ""]
+            buttons=[]
+            for item in chunk:
+                mid=item.get("match_id") or item.get("id")
+                stamp=item.get("ended_at") or item.get("start_time")
+                try: when=datetime.fromtimestamp(int(stamp), LOCAL_TZ).strftime("%d.%m %H:%M")
+                except Exception: when="Дата неизвестна"
+                outcome="🏆" if item.get("won") else "💀"
+                kda=f"{item.get('kills','—')}/{item.get('deaths','—')}/{item.get('assists','—')}"
+                hero=f"Герой #{item.get('hero_id')}" if item.get("hero_id") is not None else "Герой —"
+                lines.append(f"{outcome} <b>{when}</b> · {html.escape(str(item.get('mode') or mode))}\n{hero} · KDA {kda}")
+                if mid is not None: buttons.append([InlineKeyboardButton(f"Открыть матч · {mid}", callback_data=f"panel:dcmatch:{mid}")])
+            return "\n".join(lines)[:3800], InlineKeyboardMarkup(buttons + deadchaps_keyboard("matches",page,mode).inline_keyboard)
+        if action == "dcmatch":
+            me=await asyncio.wait_for(client.me(), timeout=18)
+            if "matches.read" not in (me.get("scopes") or []): return "Нет разрешения matches.read.", deadchaps_keyboard()
+            data=await asyncio.wait_for(client.match(str(match_id)), timeout=20)
+            lines=[f"🏆 <b>МАТЧ {html.escape(str(data.get('match_id') or match_id))}</b>"]
+            for key,label in (("mode","Режим"),("started_at","Начало"),("ended_at","Завершение"),("duration_s","Длительность"),("winner","Победитель")):
+                if data.get(key) is not None:
+                    val=duration_text(data[key]) if key=="duration_s" else data[key]
+                    lines.append(f"{label}: <b>{html.escape(str(val))}</b>")
+            teams=data.get("teams") or {}
+            if isinstance(teams,dict):
+                for name,team in teams.items():
+                    if isinstance(team,dict):
+                        lines.append(f"\n<b>{html.escape(str(team.get('name') or name))}</b>")
+                        for pl in (team.get("players") or [])[:6]:
+                            if isinstance(pl,dict): lines.append("• "+html.escape(str(pl.get("username") or pl.get("name") or pl.get("steam_id") or "Игрок")))
+            return "\n".join(lines)[:3800], deadchaps_keyboard("match")
+    except DeadChapsError as exc:
+        msg="У API-ключа нет разрешения на этот раздел." if exc.code=="scope_denied" else (f"Лимит запросов. Повтори позже{f' через {exc.retry_after} сек.' if exc.retry_after else '.'}" if exc.code in {"rate_limited","quota_exceeded"} else "DeadChaps временно не смог загрузить данные.")
+        return "⚠️ <b>DeadChaps</b>\n"+html.escape(msg), deadchaps_keyboard()
+    except asyncio.TimeoutError:
+        return "DeadChaps отвечает слишком долго. Попробуй позже.", deadchaps_keyboard()
+    except Exception:
+        log.exception("Ошибка интерфейса DeadChaps")
+        return "Не удалось загрузить данные. Попробуй ещё раз.", deadchaps_keyboard()
+    return "Раздел пока недоступен.", deadchaps_keyboard()
+
+
 async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if query is None:
@@ -5737,7 +5894,12 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>Для группы</b>\n"
             "Добавь бота в группу и выполни /setgroup. Для ответов ИИ в группе используй @упоминание или ответ на сообщение бота."
         )
-    elif action == "deadchaps":
+    elif action in {"deadchaps", "dcprofile", "dcmatches", "dcmatch"}:
+        page = int(parts[2]) if action == "dcmatches" and len(parts) > 2 else 0
+        mode = parts[3] if action == "dcmatches" and len(parts) > 3 else "all"
+        match_id = parts[2] if action == "dcmatch" and len(parts) > 2 else None
+        text, keyboard = await deadchaps_panel_view(action, page=page, mode=mode, match_id=match_id)
+    elif action == "deadchaps_legacy":
         proxy = _PanelMessageProxy(message.chat_id)
         fake_update = SimpleNamespace(effective_message=proxy, effective_chat=message.chat)
         await cmd_deadchaps(fake_update, context)
@@ -5787,6 +5949,12 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
         except Exception:
             log.exception("Не удалось обновить фотопанель")
+    except Exception:
+        log.exception("Неожиданная ошибка обновления панели")
+        try:
+            await query.answer("Не удалось обновить раздел. Попробуй ещё раз.", show_alert=True)
+        except Exception:
+            pass
 
 
 async def hide_temporary_notice(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -6126,7 +6294,7 @@ def _numeric_stat_map(player):
         else:
             final = {}
     allowed = (
-        "net_worth", "kills", "deaths", "assists", "denies", "creep_kills",
+        "net_worth", "kills", "deaths", "assists", "denies", "last_hits", "creep_kills",
         "neutral_kills", "creep_damage", "neutral_damage", "boss_damage",
         "player_damage", "player_damage_taken", "player_healing", "self_healing",
         "objective_damage", "self_damage", "teammate_healing", "teammate_barriering", "player_barriering",

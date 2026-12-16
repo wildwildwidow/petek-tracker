@@ -1,0 +1,30 @@
+КАК ЗАГРУЗИТЬ НА GITHUB И ОБНОВИТЬ RAILWAY
+=========================================
+
+1. Распакуйте ZIP на компьютере.
+2. Откройте папку проекта. Загружать нужно ВСЁ ЕЁ СОДЕРЖИМОЕ, а не сам ZIP и
+   не внешнюю папку целиком. В корне GitHub должны лежать bot.py,
+   requirements.txt, Procfile, railway.json, README_RU.txt и папки assets,
+   tests, .github.
+3. Если GitHub показывает конфликт или ошибку загрузки, не перетаскивайте ZIP
+   как один файл. Создайте/откройте репозиторий и загрузите извлечённые файлы.
+   Для большого набора файлов надёжнее использовать GitHub Desktop или git.
+4. Убедитесь, что `.env`, база данных и секреты не загружаются. Они исключены
+   через .gitignore. Не вставляйте BOT_TOKEN/API keys в исходники.
+5. После push GitHub Actions автоматически выполнит compileall и pytest.
+6. В Railway подключите этот GitHub-репозиторий. Сохраните прежние Variables,
+   DATABASE_PATH и Volume. Не создавайте пустую базу поверх существующей.
+7. После деплоя проверьте Railway Logs и Telegram-команды /start, /status,
+   /matches, /review, /health и раздел DeadChaps.
+8. При ошибке сначала смотрите первую traceback-ошибку в Railway Logs. Не
+   удаляйте Volume и не сбрасывайте Variables для «починки».
+
+ЛОКАЛЬНАЯ ПРОВЕРКА
+------------------
+python -m pip install -r requirements.txt
+python -m compileall -q .
+pytest -q
+python bot.py
+
+`.env.example` — только шаблон. Скопируйте его в `.env` локально и заполните
+свои секреты. Не отправляйте файл `.env` в GitHub или в чат.
