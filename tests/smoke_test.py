@@ -30,6 +30,7 @@ class BadRequest(Exception): pass
 err.BadRequest = BadRequest
 ext = types.ModuleType("telegram.ext")
 ext.Application = _Dummy
+ext.ApplicationHandlerStop = type("ApplicationHandlerStop", (Exception,), {})
 ext.CallbackQueryHandler = _Dummy
 ext.CommandHandler = _Dummy
 ext.ContextTypes = SimpleNamespace(DEFAULT_TYPE=object)
@@ -679,3 +680,35 @@ finally:
         os.environ.pop("HISTORY_MIN_INTERVAL_SECONDS", None)
     else:
         os.environ["HISTORY_MIN_INTERVAL_SECONDS"] = old_env
+
+
+def test_match_history_rows_use_end_time_for_display_and_period_filter(tmp_path, monkeypatch):
+    """The visible date/time and date-period filter must both use match finish time."""
+    from datetime import datetime, timedelta
+    db_path = tmp_path / "history-end-time.sqlite3"
+    monkeypatch.setattr(bot, "DB_PATH", str(db_path))
+    bot.init_db()
+    now = datetime.now(bot.LOCAL_TZ)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Starts before midnight, but ends today: it belongs in today's list.
+    start = int((midnight - timedelta(minutes=20)).timestamp())
+    duration = 30 * 60
+    with bot.connect_db() as conn:
+        conn.execute(
+            "INSERT INTO matches(match_id,start_time,outcome,kills,deaths,assists,hero_id,duration) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (987654321, start, 1, 9, 2, 4, 1, duration),
+        )
+        conn.execute("INSERT INTO hero_cache(hero_id,name,raw_json,updated_at) VALUES(?,?,?,?)",
+                     (1, "Abrams", "{}", int(now.timestamp())))
+        conn.commit()
+    rows, total, _, _ = bot.panel_match_rows(period="day")
+    assert total == 1 and len(rows) == 1
+    rendered, _, _ = bot.panel_matches_view(period="day")
+    end_dt = datetime.fromtimestamp(start + duration, bot.LOCAL_TZ)
+    assert end_dt.strftime("%H:%M") in rendered
+    assert "Сегодня" in rendered
+    assert "Abrams" in rendered and "Победа" in rendered
+    assert "987654321" not in rendered
+    assert "9/2/4" not in rendered
+    assert "30 мин" not in rendered

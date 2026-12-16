@@ -1,4 +1,4 @@
-PETEK TRACKER 6.22 PREMIUM — ОБНОВЛЕНИЕ RAILWAY
+PETEK TRACKER 6.23 PREMIUM — ИНСТРУКЦИЯ ОБНОВЛЕНИЯ
 ================================================
 
 ВАЖНО
@@ -9,10 +9,10 @@ PETEK TRACKER 6.22 PREMIUM — ОБНОВЛЕНИЕ RAILWAY
 
 ПОРЯДОК ОБНОВЛЕНИЯ
 ------------------
-1. Сохраните текущий Git commit/deployment 6.21.
+1. Сохраните текущий Git commit/deployment 6.22.
 2. Сохраните текущие Railway Variables. Все существующие API-ключи/ID остаются
    прежними; повторно генерировать и вводить их не нужно.
-3. Загрузите содержимое Petek_Tracker_6_22_Premium.zip в тот же GitHub-репозиторий,
+3. Загрузите содержимое Petek_Tracker_6_23_Premium.zip в тот же GitHub-репозиторий,
    из которого Railway собирает production-сервис.
 4. Проверьте, что Railway использует прежний Volume и прежний DATABASE_PATH.
 5. Не удаляйте и не переименовывайте BOT_TOKEN, DEADLOCK_ACCOUNT_ID, GROQ_API_KEY,
@@ -22,7 +22,7 @@ PETEK TRACKER 6.22 PREMIUM — ОБНОВЛЕНИЕ RAILWAY
    HERO_CACHE_REFRESH_SECONDS=21600
    GAME_KNOWLEDGE_REFRESH_SECONDS=21600
    Их можно добавить, но без них используются значения по умолчанию.
-7. Deploy. При старте 6.22 проверит старую схему, сделает SQLite backup и
+7. Deploy. При старте 6.23 проверит старую схему, сделает SQLite backup и
    аддитивно создаст новые таблицы game_knowledge и presence_events.
 8. В Railway Logs проверьте schema_version=5, запуск reports-loop, game knowledge
    loop, Telegram get_me, Discord supervisor и Steam presence (если включены).
@@ -35,7 +35,7 @@ DISCORD — ОБЯЗАТЕЛЬНАЯ ПРОВЕРКА
 - PRESENCE INTENT
 - SERVER MEMBERS INTENT
 
-discord.py 6.22 использует on_presence_update и member cache. Бот должен быть
+discord.py 6.23 использует on_presence_update и member cache. Бот должен быть
 на нужном сервере; при заданном DISCORD_GUILD_ID он должен совпадать с сервером.
 Это не новый API-ключ, но без этих разрешений Discord не отдаёт полную Presence.
 
@@ -52,3 +52,13 @@ discord.py 6.22 использует on_presence_update и member cache. Бот 
 Не отправляйте токены в чат и не добавляйте .env в Git. Файл .env.example содержит
 только имена переменных и пустые значения. Производственные ключи остаются в
 Railway Variables.
+
+
+ОГРАНИЧЕНИЕ DEADCHAPS 6.23
+-------------------------
+Владелец сообщил, что DEADCHAPS_API_KEY уже добавлен в Railway. Эта сборка не
+использует его: официальная документация https://www.deadchaps.gg/api/ не была
+доступна для проверки, поэтому Base URL/auth/endpoints не угадывались. Не удаляйте
+и не переименовывайте DEADCHAPS_API_KEY. После получения OpenAPI/Swagger документа
+можно добавить клиент отдельным безопасным обновлением. Старый DEADLOCK_API_KEY
+и существующие API-переменные остаются без изменений.

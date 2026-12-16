@@ -48,6 +48,7 @@ class BadRequest(Exception):
 err.BadRequest = BadRequest
 ext = types.ModuleType("telegram.ext")
 ext.Application = _Dummy
+ext.ApplicationHandlerStop = type("ApplicationHandlerStop", (Exception,), {})
 ext.CallbackQueryHandler = _Dummy
 ext.CommandHandler = _Dummy
 ext.ContextTypes = SimpleNamespace(DEFAULT_TYPE=object)
@@ -358,11 +359,11 @@ assert {"report_deliveries", "match_candidates", "milestone_log", "notice_log", 
 assert legacy_row == (8, 4, 9, 1), legacy_row
 assert schema_version == "5"
 assert chat_kept == "-100777"
-backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.22 Premium-*"))
+backups = list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.23 Premium-*"))
 assert backups, "перед миграцией должна создаваться резервная копия"
 # Повторная инициализация на уже обновлённой базе новых копий не создаёт.
 bot.init_db()
-assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.22 Premium-*"))) == len(backups)
+assert len(list(Path(TMP_ROOT).glob("legacy_620.sqlite3.bak-6.23 Premium-*"))) == len(backups)
 
 # --- 11. Серии и личные рекорды: один раз на событие --------------------------
 fresh_db()
@@ -569,7 +570,7 @@ print("OK: 6.21 отчёты по Europe/Moscow, идемпотентность,
       "восстановление матчей, миграция 6.20, серии/рекорды, защита ИИ-комментария, разбор матча, статусы источников")
 
 
-# --- 6.22 Premium: hero metadata cache and honest empty reports ----------------
+# --- 6.23 Premium: hero metadata cache and honest empty reports ----------------
 fresh_db()
 assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
 class HeroResponse:
@@ -586,7 +587,7 @@ assert bot.hero_name(7) == "Seven"
 assert bot.hero_name(987654) == "неизвестный герой (ID 987654)"
 assert bot.format_day_report(bot.day_report_facts(date(2026, 12, 1)), "final", "23:59")
 
-# --- 6.22 Premium+: versioned game knowledge, safe AI tools and 10-match paging ---
+# --- 6.23 Premium+: versioned game knowledge, safe AI tools and 10-match paging ---
 # Knowledge records are stored as source payloads, and a failed category must not
 # erase its last successful cache.
 fresh_db()
@@ -637,8 +638,14 @@ hero_rows, hero_total, _, _ = bot.panel_match_rows(0, "all", "4", "all")
 assert hero_total == 1 and hero_rows[0][6] == 4
 page_text, _, _ = bot.panel_matches_view(0, "all", "all", "all")
 assert "Infernus" in page_text and "K/D/A" not in page_text
+assert "Победа" in page_text or "Поражение" in page_text
+assert "⌕ Поиск героя" not in page_text
+assert "Разбор" not in page_text and "ID" not in page_text
 markup = bot.panel_matches_keyboard(0, 1, "all", "all", "all")
-assert any(button.callback_data.startswith("panel:matches:1:") for row in markup.inline_keyboard for button in row)
+all_buttons = [button for row in markup.inline_keyboard for button in row]
+assert any(button.callback_data.startswith("panel:matches:1:") for button in all_buttons)
+assert any(button.callback_data.startswith("panel:hero_search:") for button in all_buttons)
+assert len(markup.inline_keyboard) < 18  # no giant grid of all cached heroes
 
 # Tool-call loop: the model requests a whitelisted read tool, receives its result,
 # then produces a user-facing final answer. No arbitrary Python/SQL is executable.
@@ -812,5 +819,5 @@ with bot.connect_db() as conn:
     assert conn.execute("SELECT kills,deaths,assists FROM matches WHERE match_id=99221").fetchone()==(6,2,8)
     assert conn.execute("SELECT content FROM ai_messages WHERE chat_id='private-1'").fetchone()[0]=="legacy AI history"
     assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")} >= {"hero_cache","game_knowledge","presence_events"}
-assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.22 Premium-*"))
+assert list(legacy_621_path.parent.glob(legacy_621_path.name+".bak-6.23 Premium-*"))
 print("OK: 6.21 schema v2 -> 6.22 schema v5 backup and history preservation")

@@ -16,7 +16,7 @@ import httpx
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, InputMediaPhoto
 from telegram.error import BadRequest
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 try:
     import discord
@@ -31,7 +31,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.22 Premium"
+BOT_VERSION = "6.23 Premium"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -5321,7 +5321,10 @@ def panel_match_rows(page=0, period="all", hero="all", result="all", page_size=1
         if period=="day": start=now.replace(hour=0,minute=0,second=0,microsecond=0)
         elif period=="week": start=(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0)
         else: start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
-        clauses.append("start_time>=?"); params.append(int(start.timestamp()))
+        # Period filters follow the same finish-time semantics as the visible
+        # match rows, including games that started before midnight and ended today.
+        clauses.append("(start_time + COALESCE(duration,0))>=?")
+        params.append(int(start.timestamp()))
     if hero not in (None,"","all"):
         try: clauses.append("hero_id=?"); params.append(int(hero))
         except (TypeError,ValueError): hero="all"
@@ -5332,53 +5335,60 @@ def panel_match_rows(page=0, period="all", hero="all", result="all", page_size=1
         total=int(conn.execute(f"SELECT COUNT(*) FROM matches WHERE {where}",params).fetchone()[0] or 0)
         max_page=max(0,(total-1)//page_size)
         page=min(page,max_page)
-        rows=conn.execute(f"SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,last_hits,denies,advanced_stats_json FROM matches WHERE {where} ORDER BY start_time DESC LIMIT ? OFFSET ?",params+[page_size,page*page_size]).fetchall()
+        rows=conn.execute(f"SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,last_hits,denies,advanced_stats_json FROM matches WHERE {where} ORDER BY (start_time + COALESCE(duration,0)) DESC LIMIT ? OFFSET ?",params+[page_size,page*page_size]).fetchall()
     return rows,total,page,max_page
 
 
 def panel_matches_view(page=0, period="all", hero="all", result="all"):
     rows,total,page,max_page=panel_match_rows(page,period,hero,result)
     labels={"all":"всё время","day":"сегодня","week":"неделя","month":"месяц"}
-    result_labels={"all":"любой результат","win":"победы","loss":"поражения"}
-    hero_label="любой герой"
+    result_labels={"all":"все результаты","win":"победы","loss":"поражения"}
+    hero_label="все герои"
     if hero not in (None,"","all"):
         try: hero_label=hero_name(int(hero))
         except (TypeError,ValueError): pass
-    lines=["<b>🏆 ИСТОРИЯ МАТЧЕЙ ПЕТЕК</b>",f"Фильтр: {labels.get(period,'всё время')} · {result_labels.get(result,'любой результат')} · {html.escape(hero_label)}",f"Найдено: <b>{total}</b> · страница {page+1}/{max_page+1}",""]
+    lines=["<b>ИСТОРИЯ МАТЧЕЙ · ПЕТЕК</b>",
+           f"{labels.get(period,'всё время')} · {result_labels.get(result,'все результаты')} · {html.escape(hero_label)}",
+           f"Матчей: <b>{total}</b> · страница {page+1}/{max_page+1}",""]
+    now_date=datetime.now(LOCAL_TZ).date()
+    for r in rows:
+        # The API stores match start + duration; their sum is the best available
+        # end-time value. Never label the start timestamp as the finish time.
+        try:
+            end_ts=int(r[1]) + max(0, int(r[7] or 0))
+            end_dt=datetime.fromtimestamp(end_ts,LOCAL_TZ)
+            day_label="Сегодня" if end_dt.date()==now_date else end_dt.strftime("%d.%m.%Y")
+            time_label=end_dt.strftime("%H:%M")
+        except (TypeError,ValueError,OverflowError,OSError):
+            day_label="Дата неизвестна"
+            time_label="--:--"
+        hero_text=html.escape(hero_name(r[6]))
+        outcome="Победа" if r[2]==1 else "Поражение" if r[2]==2 else "Результат неизвестен"
+        icon="🏆" if r[2]==1 else "—" if r[2]==2 else "◈"
+        lines.append(f"{day_label} · {time_label} · <b>{hero_text}</b> · {icon} {outcome}")
     if not rows:
-        lines.append("В сохранённой истории нет матчей под выбранные фильтры. Это не доказывает отсутствие игровой активности: история API может обновляться с задержкой.")
-    for i,r in enumerate(rows, page*10+1):
-        icon="🏆" if r[2]==1 else "💀" if r[2]==2 else "◈"
-        stamp=datetime.fromtimestamp(r[1],LOCAL_TZ).strftime("%d.%m · %H:%M")
-        hero_name_text=html.escape(hero_name(r[6]))
-        line=f"<b>{i}.</b> {icon} <b>{hero_name_text}</b> · <code>{r[3]}/{r[4]}/{r[5]}</code> · {duration_text(r[7])} · {stamp}"
-        extras=[]
-        if r[8]: extras.append(f"NW {int(r[8]):,}".replace(","," "))
-        if r[9]: extras.append(f"LH {r[9]}")
-        if r[10]: extras.append(f"Deny {r[10]}")
-        if extras: line += " · " + " / ".join(extras)
-        lines.append(line)
+        lines.append("Матчей по выбранным фильтрам пока нет. Попробуй изменить период или сбросить фильтры.")
     return "\n".join(lines),page,max_page
 
 
 def panel_matches_keyboard(page=0,max_page=0,period="all",hero="all",result="all"):
     rows=[InlineKeyboardButton(("• " if period==v else "")+label,callback_data=f"panel:matches:{page}:{v}:{hero}:{result}") for v,label in (("day","День"),("week","Неделя"),("month","Месяц"),("all","Всё"))]
     rows2=[InlineKeyboardButton(("• " if result==v else "")+label,callback_data=f"panel:matches:{page}:{period}:{hero}:{v}") for v,label in (("all","Все"),("win","Победы"),("loss","Поражения"))]
-    nav=[InlineKeyboardButton("⬅️ Предыдущие",callback_data=f"panel:matches:{max(0,page-1)}:{period}:{hero}:{result}"),InlineKeyboardButton("Следующие ➡️",callback_data=f"panel:matches:{min(max_page,page+1)}:{period}:{hero}:{result}")]
+    hero_label="Все герои"
+    if hero not in (None,"","all"):
+        try: hero_label=hero_name(int(hero))
+        except (TypeError,ValueError): hero_label="Все герои"
+    rows3=[InlineKeyboardButton("⌕ Поиск героя",callback_data=f"panel:hero_search:{page}:{period}:{result}"),
+           InlineKeyboardButton("Сбросить",callback_data="panel:matches:0:all:all:all")]
+    nav=[InlineKeyboardButton("⬅️",callback_data=f"panel:matches:{max(0,page-1)}:{period}:{hero}:{result}"),InlineKeyboardButton(f"{page+1}/{max_page+1}",callback_data=f"panel:matches:{page}:{period}:{hero}:{result}"),InlineKeyboardButton("➡️",callback_data=f"panel:matches:{min(max_page,page+1)}:{period}:{hero}:{result}")]
     controls=[InlineKeyboardButton("🔄 Обновить",callback_data=f"panel:matches:{page}:{period}:{hero}:{result}"),InlineKeyboardButton("⌂ Штаб",callback_data="panel:home")]
-    with connect_db() as conn:
-        heroes=conn.execute("SELECT hero_id,name FROM hero_cache ORDER BY name LIMIT 45").fetchall()
-    hero_buttons=[InlineKeyboardButton(("✓ " if str(h[0])==str(hero) else "")+str(h[1])[:18],callback_data=f"panel:matches:{page}:{period}:{h[0] if str(h[0])!=str(hero) else 'all'}:{result}") for h in heroes]
-    keyboard=[rows,rows2]
-    if hero_buttons: keyboard.extend([hero_buttons[i:i+3] for i in range(0,len(hero_buttons),3)])
+    keyboard=[rows,rows2,rows3,nav]
     match_rows,_,_,_=panel_match_rows(page,period,hero,result)
     for match in match_rows:
-        keyboard.append([
-            InlineKeyboardButton(f"🔎 Разбор #{match[0]}",callback_data=f"panel:review:{match[0]}"),
-            InlineKeyboardButton("🦸 Герой",callback_data=f"panel:matches:{page}:{period}:{match[6] if match[6] is not None else 'all'}:{result}"),
-        ])
-    keyboard.extend([nav,controls])
+        keyboard.append([InlineKeyboardButton("Открыть подробности матча",callback_data=f"panel:review:{match[0]}")])
+    keyboard.append(controls)
     return InlineKeyboardMarkup(keyboard)
+
 
 
 def panel_keyboard(active="home"):
@@ -5536,7 +5546,19 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     parts = (query.data or "panel:home").split(":")
     action = parts[1] if len(parts) > 1 else "home"
-    if action == "matches" and len(parts) >= 6:
+    if action == "hero_search":
+        context.user_data["petek_hero_search"] = {
+            "page": int(parts[2]) if len(parts) > 2 else 0,
+            "period": parts[3] if len(parts) > 3 else "all",
+            "result": parts[4] if len(parts) > 4 else "all",
+        }
+        await message.reply_text("Напиши название героя на английском (например, Abrams или Seven).")
+        return
+    if action == "hero_pick" and len(parts) >= 6:
+        hero_id, period, result = parts[2], parts[3], parts[4]
+        text,page,max_page=panel_matches_view(0,period,hero_id,result)
+        keyboard=panel_matches_keyboard(page,max_page,period,hero_id,result)
+    elif action == "matches" and len(parts) >= 6:
         try:
             page=int(parts[2]); period=parts[3]; hero=parts[4]; result=parts[5]
             text,page,max_page=panel_matches_view(page,period,hero,result)
@@ -5740,6 +5762,24 @@ async def cmd_wr(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     wins, losses, total, wr = day_summary(selected_day)
     await update.effective_message.reply_text(format_wr(selected_day, wins, losses, total, wr))
+
+
+async def handle_hero_filter(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    pending=context.user_data.pop("petek_hero_search", None)
+    if not pending or not update.effective_message:
+        return
+    query=(update.effective_message.text or "").strip()
+    if not query:
+        await update.effective_message.reply_text("Введи часть английского имени героя.")
+        raise ApplicationHandlerStop
+    with connect_db() as conn:
+        matches=conn.execute("SELECT hero_id,name FROM hero_cache WHERE name LIKE ? ORDER BY name LIMIT 8",(f"%{query}%",)).fetchall()
+    if not matches:
+        await update.effective_message.reply_text("Герой не найден в актуальном кэше. Проверь английское написание или обнови список героев.")
+        raise ApplicationHandlerStop
+    buttons=[[InlineKeyboardButton(str(row[1]),callback_data=f"panel:hero_pick:{row[0]}:{pending['period']}:{pending['result']}:0")] for row in matches]
+    await update.effective_message.reply_text("Выбери героя:",reply_markup=InlineKeyboardMarkup(buttons))
+    raise ApplicationHandlerStop
 
 
 async def cmd_matches(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -6503,7 +6543,8 @@ def main():
     # Ordinary text messages: Telegram privacy mode must be disabled for group-wide replies.
     app.add_handler(MessageHandler(filters.Sticker.ALL, capture_group_sticker))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, ai_image_reply))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_hero_filter), group=0)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_group_reply), group=1)
     log.info("ПЕТЕК Tracker %s запускается; steam_poll=%s sec; history_poll=%s sec; live_poll=%s sec; timezone=%s", BOT_VERSION, STEAM_POLL_SECONDS, POLL_SECONDS, LIVE_POLL_SECONDS, TIMEZONE_NAME)
     app.run_polling(drop_pending_updates=False)
 
