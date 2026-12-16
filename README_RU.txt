@@ -1,6 +1,7 @@
-PETEK TRACKER 6.31 FINAL
+PETEK TRACKER 6.33 OPTIMIZED
 ========================
 
+Обновление 6.33: см. CHANGELOG_6_33_RU.txt. Переменные Railway сохраняются.
 Это итоговая подготовленная к GitHub/Railway сборка на базе проекта 6.30.
 Сохранены Telegram-панели, история и разбор матчей, DeadChaps UI, Steam/Discord,
 ИИ, уведомления и SQLite. В 6.31 исправлена проверка показателя Last Hits: он

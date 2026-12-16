@@ -168,10 +168,10 @@ async def test_me_updates_budget_from_authoritative_tier_limits(tmp_path):
     client = DeadChapsClient("key", str(tmp_path / "db.sqlite"),
                              transport=httpx.MockTransport(handler), budget=budget)
     await client.me()
-    assert budget.minute_hard_limit == 120
-    assert budget.minute_soft_limit == 96
-    assert budget.daily_hard_limit == 20000
-    assert budget.daily_soft_limit == 16000
+    assert budget.minute_hard_limit == 30
+    assert budget.minute_soft_limit == 24
+    assert budget.daily_hard_limit == 2000
+    assert budget.daily_soft_limit == 1600
 
 
 def test_response_cache_and_snapshot_are_durable(tmp_path):

@@ -1,0 +1,188 @@
+"""Telegram Mini App, same event loop and SQLite as tracker."""
+import asyncio, hashlib, hmac, json, os, time, sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+from aiohttp import web
+import mode_stats
+
+ROOT=Path(__file__).parent/'miniapp_static'
+
+def authenticate(raw, token, now=None):
+    pairs=parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+    data=dict(pairs)
+    if len(data)!=len(pairs): raise ValueError('duplicate field')
+    signature=data.pop('hash')
+    secret=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+    expected=hmac.new(secret,'\n'.join(f'{k}={v}' for k,v in sorted(data.items())).encode(),hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature,expected): raise ValueError('signature')
+    age=(time.time() if now is None else now)-int(data['auth_date'])
+    if not -30<=age<=3600: raise ValueError('expired')
+    uid=json.loads(data['user'])['id']
+    if type(uid) is not int or uid<=0: raise ValueError('user')
+    return uid
+
+def url():
+    domain=os.getenv('RAILWAY_PUBLIC_DOMAIN','').strip()
+    address = os.getenv('MINIAPP_URL','').strip() or ('https://'+domain if domain else '')
+    parsed = urlsplit(address)
+    return address.rstrip('/') if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password else ''
+
+async def command(update, context):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    address=url()
+    if not address:
+        await update.effective_message.reply_text('Mini App: подключи публичный HTTPS-домен Railway.'); return
+    if not context.application.bot_data.get('miniapp_runner'):
+        await update.effective_message.reply_text('Веб-сервер Mini App не запущен. Проверь Deploy Logs Railway.'); return
+    if update.effective_chat.type=='private':
+        await update.effective_message.reply_text('🟣 PETEK TRACKER 7.1',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))]]))
+    else:
+        me=await context.bot.get_me()
+        await update.effective_message.reply_text('Открой Mini App в личке:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=f'https://t.me/{me.username}?start=miniapp')]]))
+
+def snapshot(conn, endpoint, entity):
+    try:
+        row=conn.execute('SELECT payload_json,saved_at FROM deadchaps_api_snapshots WHERE endpoint=? AND entity_id=? ORDER BY saved_at DESC LIMIT 1',(endpoint,str(entity))).fetchone()
+        return {'data':json.loads(row[0]),'saved_at':row[1]} if row else None
+    except (ValueError, __import__('sqlite3').OperationalError): return None
+
+def summary(rows):
+    wins=sum(r['outcome']==1 for r in rows); losses=sum(r['outcome']==2 for r in rows)
+    return dict(games=len(rows),wins=wins,losses=losses,wr=round(100*wins/(wins+losses),1) if wins+losses else None)
+
+def dashboard(b, mode, days, page=0):
+    where,args=mode_stats.condition(mode)
+    with b.connect_db() as c:
+        mode_stats.ensure(c); c.row_factory=__import__('sqlite3').Row
+        rows=[dict(r) for r in c.execute('SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth FROM matches WHERE '+where+' AND start_time>=? ORDER BY start_time DESC',(*args,int(time.time())-days*86400 if days else 0))]
+        page=min(page,max(0,(len(rows)-1)//50))
+        for r in rows[page*50:(page+1)*50]: r['hero']=b.hero_name(r['hero_id'])
+        groups={}; daily={}
+        for r in rows:
+            groups.setdefault(r['hero_id'],[]).append(r)
+            day=time.strftime('%Y-%m-%d',time.gmtime(r['start_time'])); daily.setdefault(day,[]).append(r)
+        heroes=[dict(hero=b.hero_name(k),**summary(v)) for k,v in groups.items()]
+        profile=snapshot(c,'/players/'+str(b.ACCOUNT_ID),b.ACCOUNT_ID)
+        ranks=[]
+        try:
+            for raw,stamp in c.execute('SELECT payload_json,saved_at FROM deadchaps_api_snapshots WHERE endpoint=? ORDER BY saved_at DESC LIMIT 100',('/players/'+str(b.ACCOUNT_ID),)):
+                p=json.loads(raw); rank=p.get('rank') or {}
+                if not p.get('protected') and rank.get('name'): ranks.append(dict(at=stamp,rank=rank['name'],tier=rank.get('tier'),subrank=rank.get('subrank'),badge=rank.get('badge')))
+        except __import__('sqlite3').OperationalError: pass
+    streak=0; outcome=rows[0]['outcome'] if rows else None
+    for r in rows:
+        if r['outcome']!=outcome or outcome not in (1,2): break
+        streak+=1
+    return dict(stats=summary(rows),matches=rows[page*50:(page+1)*50],page=page,pages=max(1,(len(rows)+49)//50),heroes=sorted(heroes,key=lambda x:-x['games']),daily=[dict(day=k,**summary(v)) for k,v in sorted(daily.items())],profile=profile,ranks=ranks,streak=streak,streak_outcome=outcome,records={k:max((r[k] for r in rows if r[k] is not None),default=None) for k in ('kills','deaths','assists','net_worth')},activity=b.current_activity_snapshot(),account=str(b.ACCOUNT_ID))
+
+async def start(app,b):
+    from telegram import MenuButtonWebApp, WebAppInfo
+    locks={}; slots=asyncio.Semaphore(3); memberships={}
+    @web.middleware
+    async def errors(req, handler):
+        try: return await handler(req)
+        except web.HTTPException as exc:
+            if not req.path.startswith("/api/"): raise
+            return web.json_response({"error": {400:"Некорректный запрос",403:"Нет доступа",404:"Данные не найдены"}.get(exc.status,exc.reason)},status=exc.status)
+        except Exception:
+            b.log.exception("Mini App request failed: %s", req.path)
+            return web.json_response({"error":"Ошибка сервера. Повтори запрос или проверь Deploy Logs."},status=500)
+    @web.middleware
+    async def guard(req, handler):
+        if req.path.startswith('/api/'):
+            try: req['uid']=authenticate(req.headers.get('X-Telegram-Init-Data',''),b.BOT_TOKEN)
+            except (ValueError,KeyError,TypeError,OverflowError,AttributeError): return web.json_response({'error':'Открой приложение из Telegram заново.'},status=401)
+            # Existing group membership or explicit allowlist; fail closed.
+            allowed={x.strip() for x in os.getenv('MINIAPP_ALLOWED_USERS','').split(',') if x.strip()}
+            if str(req['uid']) not in allowed:
+                group=b.get_setting('group_chat_id')
+                try:
+                    key=(group,req['uid']); cached=memberships.get(key)
+                    member=cached[1] if cached and time.monotonic()-cached[0]<60 else (await app.bot.get_chat_member(int(group),req['uid']) if group else None)
+                    if len(memberships)>2048: memberships.clear()
+                    memberships[key]=(time.monotonic(),member)
+                    if not member or member.status in ('left','kicked') or (member.status=='restricted' and not member.is_member): raise ValueError()
+                except Exception: return web.json_response({'error':'Доступ только участникам подключённой группы.'},status=403)
+        response=await handler(req)
+        response.headers['Cache-Control']='no-store'; response.headers['X-Content-Type-Options']='nosniff'
+        return response
+    async def index(req): return web.FileResponse(ROOT/'index.html')
+    async def health(req): return web.json_response({'status':'ok','version':b.BOT_VERSION,'miniapp':True})
+    async def data(req):
+        mode=req.query.get('mode','ranked'); days=req.query.get('days','0')
+        if mode not in mode_stats.MODES or days not in ('0','1','7','30'): raise web.HTTPBadRequest()
+        page=req.query.get('page','0')
+        if not page.isdigit() or len(page)>6: raise web.HTTPBadRequest()
+        result=await asyncio.to_thread(dashboard,b,mode,int(days),int(page))
+        from deadchaps_budget import DeadChapsBudget
+        result['budget']=vars(await asyncio.to_thread(DeadChapsBudget(b.DB_PATH,daily_soft_limit=1600).snapshot))
+        return web.json_response(result,dumps=lambda x:json.dumps(x,default=str,ensure_ascii=False))
+    async def detail(req):
+        mid=req.match_info['mid']
+        if not mid.isdigit(): raise web.HTTPBadRequest()
+        with b.connect_db() as c:
+            if not c.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone(): raise web.HTTPNotFound()
+            d=snapshot(c,'/matches/'+mid,mid); curve=snapshot(c,'/matches/'+mid+'/win-chance','win-chance')
+            if not d:
+                try:
+                    for raw,stamp in c.execute("SELECT payload_json,saved_at FROM deadchaps_api_snapshots WHERE endpoint='/matches' ORDER BY saved_at DESC LIMIT 500"):
+                        for m in json.loads(raw).get('matches',[]):
+                            if str(m.get('match_id'))==mid: d={'data':m,'saved_at':stamp}; break
+                        if d: break
+                except __import__('sqlite3').OperationalError: pass
+        return web.json_response({'detail':d,'curve':curve})
+    async def chat(req):
+        uid=req['uid']; body=await req.json()
+        if not isinstance(body,dict): raise web.HTTPBadRequest()
+        text=body.get('text','')
+        if not isinstance(text,str) or not text.strip() or len(text)>2000: raise web.HTTPBadRequest()
+        lock=locks.setdefault(uid,asyncio.Lock())
+        if lock.locked() or slots.locked(): return web.json_response({'error':'ИИ занят, повтори чуть позже.'},status=429)
+        async with lock,slots:
+            history=b.get_ai_history(uid); knowledge=b.get_ai_knowledge(uid)
+            if text.lower().startswith('запомни:') and text[8:].strip():
+                b.save_ai_knowledge(uid,text[8:].strip(),kind='user_note')
+                return web.json_response({'answer':'Запомнил твою заметку.'})
+            if text.lower()=='очистить диалог':
+                b.clear_ai_history(uid)
+                return web.json_response({'answer':'История диалога очищена. Сохранённые заметки не удалены.'})
+            messages=[{'role':'system','content':b.AI_SYSTEM_PROMPT+'\nТы игровой аналитик и остроумный тролль. Шути о подтвержденных игровых событиях, не выдумывай факты. Отвечай на свободный текст. Контекст: '+str(knowledge)[:5000]}]+history+[{'role':'user','content':text}]
+            try:
+                answer=await asyncio.wait_for(b.groq_tracker_completion(messages),20)
+                if not isinstance(answer,str) or not answer.strip(): raise ValueError('empty response')
+            except Exception:
+                try: answer=await asyncio.wait_for(b.groq_completion(messages),10)
+                except Exception: return web.json_response({'error':'ИИ временно недоступен. Статистика и история работают отдельно.'},status=503)
+            if not isinstance(answer,str) or not answer.strip(): return web.json_response({'error':'Пустой ответ ИИ. Попробуй ещё раз.'},status=503)
+            b.save_ai_message(uid,'user',text); b.save_ai_message(uid,'assistant',answer)
+            return web.json_response({'answer':answer})
+    async def preferences(req):
+        # Only group administrators may change shared notification settings.
+        group=b.get_setting('group_chat_id')
+        admin=False
+        if group:
+            try:
+                member=await app.bot.get_chat_member(int(group),req['uid'])
+                admin=member.status in ('administrator','creator')
+            except Exception: pass
+        keys=('weekly','daily','matches')
+        if req.method=='POST':
+            if not admin: raise web.HTTPForbidden()
+            body=await req.json()
+            if not isinstance(body,dict) or any(k not in keys or type(v) is not bool for k,v in body.items()): raise web.HTTPBadRequest()
+            for k,v in body.items(): b.set_setting('miniapp_notify_'+k,'1' if v else '0')
+        return web.json_response({'editable':admin,**{k:b.get_setting('miniapp_notify_'+k)!='0' for k in keys}})
+    server=web.Application(middlewares=[errors,guard],client_max_size=16384)
+    server.add_routes([web.get('/',index),web.get('/healthz',health),web.get('/miniapp',index),web.get('/api/dashboard',data),web.get('/api/match/{mid}',detail),web.post('/api/chat',chat),web.get('/api/preferences',preferences),web.post('/api/preferences',preferences)])
+    server.router.add_static('/static/',ROOT,show_index=False)
+    runner=web.AppRunner(server,access_log=None); await runner.setup()
+    port=int(os.getenv('PORT','8080'))
+    try: await web.TCPSite(runner,'0.0.0.0',port).start()
+    except Exception:
+        await runner.cleanup(); raise
+    b.log.info('Mini App ready: port=%s public_url_configured=%s',port,bool(url()))
+    app.bot_data['miniapp_runner']=runner
+    if url().startswith('https://'):
+        try: await app.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text='Tracker',web_app=WebAppInfo(url())))
+        except Exception: b.log.exception('Mini App menu registration failed')

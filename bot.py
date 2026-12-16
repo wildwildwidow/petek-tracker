@@ -1,3 +1,4 @@
+import mode_stats
 import asyncio
 import base64
 import logging
@@ -35,7 +36,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.31 Final"
+BOT_VERSION = "7.1 Mini App Stability"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -325,6 +326,7 @@ def init_db():
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_knowledge_chat ON ai_knowledge(chat_id, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_start_time ON matches(start_time)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_matches_finish ON matches((start_time + COALESCE(duration,0)))")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_messages_chat ON ai_messages(chat_id, id)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS activity_sessions (
@@ -484,7 +486,7 @@ AI_SYSTEM_PROMPT = """ТЫ — PETEK TRACKER, полноценный униве�
 
 РУССКИЙ ИГРОВОЙ ЯЗЫК: говори естественно и понятно русскоязычному игроку. Souls — «души»; фарм — набор душ; Deny — не дать сопернику забрать души; Secure — добить и забрать души; Dash — рывок; Stamina — выносливость; Net Worth — запас душ/общая ценность; Build — сборка. K/D/A можно оставить. Названия героев и уникальных объектов не переводи произвольно. York, Broadway и Greenwich называй линиями Йорк, Бродвей и Гринвич. Английский термин допустим, если это общепринятое название механики или предмета, но при первом упоминании поясни его по-русски.
 
-ХАРАКТЕР: дружелюбный, сообразительный, живой собеседник с лёгкой иронией. В Deadlock можешь быть остроумным и слегка язвительным по поводу игровых решений ПЕТЕК, но подколы должны быть доброжелательными и основанными на фактах. Не превращай каждое сообщение в roast. Не оскорбляй личность, внешность, семью, здоровье или защищённые признаки. Вне игры — обычный уважительный и полезный помощник без навязанных игровых шуток.
+ХАРАКТЕР: дружелюбный, сообразительный, живой собеседник с лёгкой иронией. В Deadlock можешь быть остроумным и слегка язвительным по поводу игровых решений ПЕТЕК, но подколы должны быть основанными на фактах и направленными на игровые решения; допустим крепкий игровой сарказм и мат, без угроз и травли. Не превращай каждое сообщение в roast. Не оскорбляй личность, внешность, семью, здоровье или защищённые признаки. Вне игры — обычный уважительный и полезный помощник без навязанных игровых шуток.
 
 ИМЯ: если уместно обращение к игроку, пиши «ПЕТЕК» (капсом), не генерируй Telegram-теги и не тегай других участников. Не повторяй имя несколько раз в одном ответе.
 
@@ -645,9 +647,10 @@ async def groq_completion(messages, temperature=0.85):
         "messages": messages,
         "temperature": min(0.75, max(0.2, temperature)),
         "max_completion_tokens": AI_MAX_REPLY_TOKENS,
-        "reasoning_effort": "medium" if GROQ_MODEL == "openai/gpt-oss-120b" else "default",
-        "reasoning_format": "hidden",
+        
     }
+    if GROQ_MODEL.startswith("openai/gpt-oss"):
+        payload.update(reasoning_effort="low", reasoning_format="hidden")
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     last_error = None
     for attempt in range(3):
@@ -1384,6 +1387,7 @@ def is_simplification_request(text):
 
 
 TRACKER_TOOL_SCHEMAS = [
+    {"type":"function","function":{"name":"tracker_mode_stats","description":"Винрейт и KDA отдельно по Ranked, Unranked, Brawl, Customs; используй для вопросов о режиме.","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["ranked","unranked","brawl","customs","unknown","all"]},"period":{"type":"string","enum":["day","week","month","all"]}},"required":["mode"]}}},
     {"type":"function","function":{"name":"tracker_get_presence","description":"Получить текущую и последнюю известную активность Steam/Discord, включая свежесть снимка и соединение Gateway.","parameters":{"type":"object","properties":{},"additionalProperties":False}}},
     {"type":"function","function":{"name":"tracker_get_recent_matches","description":"Получить последние сохранённые матчи ПЕТЕК с реальными KDA, героем и доступными метриками.","parameters":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":False}}},
     {"type":"function","function":{"name":"tracker_get_match_details","description":"Получить подробные сохранённые показатели одного матча ПЕТЕК по match_id, включая расширенные поля, если они реально получены из API.","parameters":{"type":"object","properties":{"match_id":{"type":"integer","minimum":1}},"required":["match_id"],"additionalProperties":False}}},
@@ -1405,6 +1409,10 @@ TRACKER_TOOL_SCHEMAS = [
 def execute_tracker_tool(name, arguments):
     """Read-only allowlisted tools. All numbers are computed from SQLite snapshots."""
     args = arguments if isinstance(arguments, dict) else {}
+    if name == "tracker_mode_stats":
+        mode = args.get("mode", "ranked")
+        period = args.get("period", "all")
+        return {"statistics": rating_stats_text(period, mode), "source": "local history, verified DeadChaps modes"}
     if name == "tracker_get_presence":
         state = current_activity_snapshot()
         discord_raw = _read_json_setting("discord_presence_json")
@@ -1678,7 +1686,7 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
         response = "🧠 Сохранил это правило для следующих разговоров в этом чате." if saved else "🧠 Это правило уже есть в памяти этого чата."
         await message.reply_text(response)
         return
-    data_answer = answer_data_question(user_text)
+    data_answer = None if any(v in user_text.casefold() for v in ("ranked", "ранк", "рейтинг", "анранк")) else answer_data_question(user_text)
     if data_answer:
         save_ai_message(chat.id, "user", f"{display_name}: {user_text}")
         save_ai_message(chat.id, "assistant", data_answer)
@@ -1725,21 +1733,24 @@ async def ai_group_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_ai_message(chat.id, "user", f"{display_name}: {user_text}")
     try:
         await context.bot.send_chat_action(chat_id=chat.id, action="typing")
-        answer = await groq_tracker_completion(messages)
+        try:
+            answer = await asyncio.wait_for(groq_tracker_completion(messages), timeout=18)
+        except Exception:
+            answer = await asyncio.wait_for(groq_completion(messages), timeout=12)
         if ai_answer_is_nonresponse(answer) or str(answer).strip().startswith("[[SILENT]]"):
-            if is_directed:
+            if is_directed or chat.type == "private":
                 forced = messages + [{"role": "system", "content": (
-                    "ОБЯЗАТЕЛЬНО ОТВЕТЬ: это прямое @упоминание бота. Не возвращай пустую строку, "
+                    "Ответь по теме исходного вопроса. Не возвращай пустую строку, "
                     "No response, [[SILENT]] или отказ. Сообщение может быть коротким разговорным "
-                    "вопросом о текущей активности игрока. Составь ясную сводку только по фактам "
+                    "вопросом на любую тему. Для вопросов о трекере составь сводку по фактам "
                     "из актуального снимка трекера; если данных недостаточно, прямо укажи это."
                 )}]
-                answer = await groq_tracker_completion(forced)
+                answer = await asyncio.wait_for(groq_tracker_completion(forced), timeout=12)
             else:
                 return
         if ai_answer_is_nonresponse(answer) or str(answer).strip().startswith("[[SILENT]]"):
-            if is_directed:
-                answer = direct_mention_fallback()
+            if is_directed or chat.type == "private":
+                answer = (direct_mention_fallback() if re.search(r"(?:ч[её] там|как он|играет|онлайн)", user_text.casefold()) else answer_data_question(user_text)) or "Уточни, пожалуйста, что именно ты хочешь узнать — я разберу вопрос по существу."
             else:
                 return
         answer = re.sub(r"@\w+", "ПЕТЕК", answer) if chat.type in ("group", "supergroup") else answer
@@ -1912,13 +1923,16 @@ def normalize_last_hits(value, duration_s=None, net_worth=None):
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = int(value)
+    try:
+        number = int(value)
+    except (ValueError, OverflowError):
+        return None
     if number < 0:
         return None
     if number == 0:
         return 0
     if isinstance(net_worth, (int, float)) and not isinstance(net_worth, bool):
-        if int(net_worth) >= 1000 and number == int(net_worth):
+        if net_worth >= 1000 and number == net_worth:
             return None
     # A generous ceiling based on match length catches unit/column mix-ups while
     # allowing unusually long games and exceptional farming performances.
@@ -2287,6 +2301,7 @@ async def send_match(bot, chat_id, match):
     else:
         fallback_roast = f"{mention}, матч завершён, но результат не подтверждён. Даже статистика решила не брать ответственность."
 
+    await send_html_message(bot, chat_id, message, reply_markup=match_detail_keyboard(match))
     roast = fallback_roast
     if GROQ_API_KEY:
         advanced = match.get("advanced_stats")
@@ -2318,10 +2333,10 @@ async def send_match(bot, chat_id, match):
             + json.dumps(facts, ensure_ascii=False)
         )
         try:
-            generated = await groq_completion([
+            generated = await asyncio.wait_for(groq_completion([
                 {"role": "system", "content": AI_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
-            ], temperature=0.45)
+            ], temperature=0.45), timeout=2.0)
             if generated and generated.strip() != "[[SILENT]]":
                 # send_html_message consumes [[STICKER:...]] and sends a matching
                 # sticker from the group's known sticker bank; the marker never leaks.
@@ -2335,13 +2350,14 @@ async def send_match(bot, chat_id, match):
                     if not generated.upper().startswith("ПЕТЕК"):
                         generated = f"ПЕТЕК, {generated[0].lower() + generated[1:]}"
                     roast = generated[:360]
+        except asyncio.TimeoutError:
+            log.info("ИИ не ответил за 2 сек.; отправляю запасную реплику")
         except Exception:
             log.exception("ИИ-разбор матча недоступен; использую короткую запасную подколку")
 
     # Escape model text so arbitrary markup cannot break the Telegram HTML card.
     await send_html_message(
-        bot, chat_id, message + "\n\n💬 " + html.escape(roast, quote=False),
-        reply_markup=match_detail_keyboard(match),
+        bot, chat_id, "💬 " + html.escape(roast, quote=False),
     )
 
 
@@ -3109,16 +3125,18 @@ async def live_match_loop(app: Application):
 
 async def flush_pending_notifications(bot, client, chat_id):
     """Retry durable match notifications independently of the current history response."""
-    if not chat_id:
+    if not chat_id or get_setting("miniapp_notify_matches") == "0":
         return 0
     pending = pending_notifications()
     if not pending:
         return 0
     try:
-        await refresh_recent_match_metadata(client, [row[0] for row in pending[:20]])
+        await asyncio.wait_for(refresh_recent_match_metadata(client, [row[0] for row in pending[:20]]), timeout=2.0)
         pending = pending_notifications()
     except asyncio.CancelledError:
         raise
+    except asyncio.TimeoutError:
+        log.info("Дополнительная статистика не успела загрузиться; отправляю основные данные")
     except Exception:
         log.exception("Не удалось дополнить уведомления расширенной статистикой")
     sent = 0
@@ -4404,6 +4422,9 @@ async def reports_loop(app: Application):
     )
     while True:
         try:
+            if get_setting("miniapp_notify_daily") == "0":
+                await asyncio.sleep(30)
+                continue
             mark_stale_sending_deliveries()
             await plan_due_reports()
             await plan_late_finals()
@@ -4663,7 +4684,6 @@ def history_request_wait_seconds(now_ts=None):
     # strict Steam force_refetch quota. Ingest wake-ups can therefore trigger
     # a normal cached/history read sooner than the old self-imposed 7-minute
     # delay. Keep a 2-minute floor to avoid needless repeated database reads.
-    default_interval = 60 if DEADLOCK_API_KEY else 420
     # One global cooldown protects the upstream history service from duplicate
     # wake-ups while keeping Ingest-triggered discovery fast. The interval is
     # explicitly configurable and independent from the slower safety poll.
@@ -4745,7 +4765,8 @@ async def poll_loop(app: Application):
                 record_source_result("deadlock_api", False, str(exc))
                 log.warning("%s", exc)
                 if exc.retry_after:
-                    wait_seconds = max(POLL_SECONDS, min(exc.retry_after, 3600))
+                    await asyncio.sleep(max(0, exc.retry_after))
+                    wait_seconds = 0
             except httpx.HTTPError as exc:
                 set_setting("last_history_sync_error", f"Сетевая ошибка: {str(exc)[:250]}")
                 record_source_result("deadlock_api", False, str(exc))
@@ -5701,6 +5722,8 @@ async def _cmd_panel_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             panel_id = int(old_id)
         except (BadRequest, ValueError, TypeError) as exc:
+            if isinstance(exc, BadRequest) and "message is not modified" in str(exc).lower():
+                return
             log.info("Старую панель заменяю фирменной фотопанелью: %s", str(exc)[:180])
     if panel_id is None:
         with open(panel_image_for("home"), "rb") as photo:
@@ -5715,6 +5738,7 @@ async def _cmd_panel_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.delete_message(chat_id=chat.id, message_id=int(old_id))
             except Exception:
                 log.info("Не удалось удалить старую панель %s", old_id)
+    set_setting(f"panel_image_{chat.id}_{panel_id}", panel_image_for("home").name)
     if chat.type in ("group", "supergroup"):
         try:
             await context.bot.pin_chat_message(chat_id=chat.id, message_id=panel_id, disable_notification=True)
@@ -5756,23 +5780,47 @@ def rating_keyboard(section="home", page=0, mode="all"):
     return InlineKeyboardMarkup(rows)
 
 
-def rating_stats_text(period="all"):
+def rating_stats_text(period="all", mode="all"):
     now = datetime.now(LOCAL_TZ)
     labels = {"day":"сегодня", "week":"эта неделя", "month":"этот месяц", "all":"всё время"}
-    clauses = ["outcome IN (1,2)"]; params=[]
+    condition, params = mode_stats.condition(mode)
+    clauses = ["outcome IN (1,2)", condition]
     if period in {"day","week","month"}:
         if period == "day": start=now.replace(hour=0,minute=0,second=0,microsecond=0)
         elif period == "week": start=(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0)
         else: start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
         clauses.append("(start_time + COALESCE(duration,0)) >= ?"); params.append(int(start.timestamp()))
     with connect_db() as conn:
-        rows=conn.execute("SELECT outcome,kills,deaths,assists FROM matches WHERE "+" AND ".join(clauses),params).fetchall()
-    total=len(rows); wins=sum(1 for r in rows if r[0]==1); losses=total-wins
-    wr=wins/total*100 if total else 0
-    avg=lambda i: sum((r[i] or 0) for r in rows)/total if total else 0
-    return (f"<b>📊 СТАТИСТИКА ПЕТЬКА</b> · {labels.get(period,'всё время')}\n\n"
+        mode_stats.ensure(conn)
+        mode_stats.restore(conn)
+        total,wins,k,d,a=conn.execute("SELECT COUNT(*), COALESCE(SUM(outcome=1),0), AVG(kills), AVG(deaths), AVG(assists) FROM matches WHERE "+" AND ".join(clauses),params).fetchone()
+    losses=total-wins
+    wr=f"{wins/total*100:.1f}%" if total else "—"
+    averages=" / ".join(f"{v:.1f}" if v is not None else "—" for v in (k,d,a))
+    return (f"<b>📊 СТАТИСТИКА ПЕТЬКА</b> · {labels.get(period,'всё время')} · {mode_stats.MODES[mode]}\n\n"
             f"Матчей: <b>{total}</b>\n🏆 Победы: <b>{wins}</b>\n💀 Поражения: <b>{losses}</b>\n"
-            f"🎯 Винрейт: <b>{wr:.1f}%</b>\n⚔️ Средний K/D/A: <b>{avg(1):.1f} / {avg(2):.1f} / {avg(3):.1f}</b>")
+            f"🎯 Винрейт: <b>{wr}</b>\n⚔️ Средний K/D/A: <b>{averages}</b>")
+
+
+def mode_rating_view(action, period, mode, page=0):
+    text = rating_stats_text(period, mode)
+    rows = [[InlineKeyboardButton(("• " if mode==v else "")+mode_stats.MODES[v], callback_data=f"panel:{action}:{period}:{v}:0") for v in group] for group in (("ranked","unranked"),("brawl","customs"),("all","unknown"))]
+    if action == "ratingmatches":
+        condition, params = mode_stats.condition(mode)
+        with connect_db() as conn:
+            mode_stats.ensure(conn)
+            matches = conn.execute("SELECT match_id,hero_id,outcome,kills,deaths,assists FROM matches WHERE "+condition+" ORDER BY start_time DESC LIMIT 9 OFFSET ?",params+[page*8]).fetchall()
+        for mid,hid,out,k,d,a in matches[:8]:
+            rows.append([InlineKeyboardButton(f"{outcome_label(out)} · {hero_name(hid)} · {k}/{d}/{a}",callback_data=f"panel:review:{mid}")])
+        nav=[]
+        if page: nav.append(InlineKeyboardButton("←",callback_data=f"panel:{action}:all:{mode}:{page-1}"))
+        if len(matches)>8: nav.append(InlineKeyboardButton("→",callback_data=f"panel:{action}:all:{mode}:{page+1}"))
+        if nav: rows.append(nav)
+    else:
+        rows.append([InlineKeyboardButton(label,callback_data=f"panel:ratingstats:{v}:{mode}:0") for v,label in (("day","День"),("week","Неделя"),("month","Месяц"),("all","Всё"))])
+    rows.append([InlineKeyboardButton("Матчи",callback_data=f"panel:ratingmatches:all:{mode}:0"),InlineKeyboardButton("Статистика",callback_data=f"panel:ratingstats:all:{mode}:0")])
+    rows.append([InlineKeyboardButton("← Рейтинг",callback_data="panel:rating"),InlineKeyboardButton("Главная",callback_data="panel:home")])
+    return text+"\n\nРежимы подтверждаются DeadChaps; неизвестные матчи не входят в Ranked.", InlineKeyboardMarkup(rows)
 
 
 def rating_heroes_text():
@@ -5788,13 +5836,13 @@ def rating_heroes_text():
 
 def rating_records_text():
     with connect_db() as conn:
-        rows=conn.execute("SELECT match_id,start_time,kills,net_worth,last_hits,duration FROM matches WHERE outcome IN (1,2) ORDER BY start_time DESC LIMIT 1000").fetchall()
+        rows=conn.execute("SELECT match_id,start_time,kills,net_worth,last_hits,duration FROM matches WHERE outcome IN (1,2) ORDER BY start_time DESC").fetchall()
     if not rows: return "<b>🏅 ЛИЧНЫЕ РЕКОРДЫ ПЕТЬКА</b>\nПока нет данных."
-    valid_hits=[(int(r[4]),r) for r in rows if r[4] is not None and 0 < int(r[4]) < 2000]
+    valid_hits=[(v,r) for r in rows if (v := normalize_last_hits(r[4], r[5], r[3])) is not None]
     valid_souls=[(int(r[3]),r) for r in rows if r[3] is not None and 0 < int(r[3]) < 100000]
-    best_kills=max((int(r[2] or 0) for r in rows),default=0)
+    best_kills=max((int(r[2]) for r in rows if r[2] is not None),default="—")
     lines=["<b>🏅 ЛИЧНЫЕ РЕКОРДЫ ПЕТЬКА</b>"]
-    lines.append(f"⚔️ Убийства за матч: <b>{best_kills or '—'}</b>")
+    lines.append(f"⚔️ Убийства за матч: <b>{best_kills}</b>")
     lines.append(f"🌾 Добивания крипов: <b>{max((v for v,_ in valid_hits),default='—')}</b>")
     lines.append(f"💰 Финальный Net Worth: <b>{max((v for v,_ in valid_souls),default='—')}</b>")
     lines.append("\nПоказатели считаются отдельно: добивания не смешиваются с душами.")
@@ -5887,6 +5935,8 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = (query.data or "panel:home").split(":")
     action = parts[1] if len(parts) > 1 else "home"
     if action == "hero_search":
+        if len(parts) > 2 and not parts[2].isdigit():
+            return
         context.user_data["petek_hero_search"] = {
             "page": int(parts[2]) if len(parts) > 2 else 0,
             "period": parts[3] if len(parts) > 3 else "all",
@@ -5953,18 +6003,11 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = text.replace("МОЙ ПРОФИЛЬ", "ПРОФИЛЬ ПЕТЬКА").replace("Мой профиль", "Профиль Петька")
         text = re.sub(r"🎮 <b>.*?</b>", "🎮 <b>Петька</b>", text, count=1)
         keyboard = rating_keyboard("profile")
-    elif action == "ratingmatches":
-        text, page, max_page = panel_matches_view(0, "all", "all", "all")
-        rows,total,_,_=panel_match_rows(0,"all","all","all")
-        with connect_db() as conn:
-            w,l=conn.execute("SELECT SUM(outcome=1),SUM(outcome=2) FROM matches WHERE outcome IN (1,2)").fetchone()
-        total_results=int(w or 0)+int(l or 0); wr=(int(w or 0)/total_results*100) if total_results else 0
-        text=text.replace("Матчей:", f"Винрейт: <b>{wr:.1f}%</b> · {int(w or 0)} побед / {int(l or 0)} поражений\nМатчей:")
-        keyboard=panel_matches_keyboard(page,max_page,"all","all","all")
-        keyboard.inline_keyboard.append([InlineKeyboardButton("⬅️ К рейтингу",callback_data="panel:rating")])
-    elif action == "ratingstats":
-        period=parts[2] if len(parts)>2 else "all"
-        text=rating_stats_text(period); keyboard=rating_keyboard("stats",mode=period)
+    elif action in {"ratingmatches", "ratingstats"}:
+        period = parts[2] if action == "ratingstats" and len(parts)>2 else "all"
+        mode = parts[3] if len(parts)>3 and parts[3] in mode_stats.MODES else "ranked"
+        page = int(parts[4]) if len(parts)>4 and parts[4].isdigit() else 0
+        text, keyboard = mode_rating_view(action, period, mode, page)
     elif action == "ratingheroes":
         text=rating_heroes_text(); keyboard=rating_keyboard("other")
     elif action == "ratingrecords":
@@ -5972,7 +6015,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action in {"deadchaps", "dcprofile", "dcmatches", "dcmatch"}:
         # Legacy callback aliases remain valid for older pinned keyboards.
 
-        page = int(parts[2]) if action == "dcmatches" and len(parts) > 2 else 0
+        page = int(parts[2]) if action == "dcmatches" and len(parts) > 2 and parts[2].isdigit() else 0
         mode = parts[3] if action == "dcmatches" and len(parts) > 3 else "all"
         match_id = parts[2] if action == "dcmatch" and len(parts) > 2 else None
         text, keyboard = await deadchaps_panel_view(action, page=page, mode=mode, match_id=match_id)
@@ -5998,14 +6041,22 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target = panel_image_for(action if action in PANEL_IMAGES else "home")
     caption = panel_caption(text)
     try:
+        image_key = f"panel_image_{message.chat_id}_{message.message_id}"
+        if getattr(message, "photo", None) and get_setting(image_key) == target.name:
+            await query.edit_message_caption(caption=caption, parse_mode="HTML", reply_markup=(keyboard if 'keyboard' in locals() else panel_keyboard(action)))
+            return
         with open(target, "rb") as photo:
             await query.edit_message_media(
                 media=InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML"),
                 reply_markup=(keyboard if 'keyboard' in locals() else panel_keyboard(action)),
             )
         set_setting(f"panel_message_id_{message.chat_id}", message.message_id)
+        set_setting(image_key, target.name)
     except BadRequest as exc:
         if "message is not modified" in str(exc).lower():
+            return
+        if getattr(message, "photo", None):
+            log.warning("Не удалось изменить существующую фотопанель: %s", str(exc)[:180])
             return
         # Convert a legacy text-only panel into the branded photo panel once.
         try:
@@ -6015,6 +6066,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     parse_mode="HTML", reply_markup=(keyboard if 'keyboard' in locals() else panel_keyboard(action)),
                 )
             set_setting(f"panel_message_id_{message.chat_id}", sent.message_id)
+            set_setting(f"panel_image_{message.chat_id}_{sent.message_id}", target.name)
             if message.chat.type in ("group", "supergroup"):
                 try:
                     await context.bot.pin_chat_message(chat_id=message.chat_id, message_id=sent.message_id, disable_notification=True)
@@ -6052,7 +6104,16 @@ async def hide_temporary_notice(update: Update, context: ContextTypes.DEFAULT_TY
         log.debug("Не удалось скрыть временное уведомление %s", getattr(message, "message_id", "?"))
 
 
+async def cmd_miniapp(update, context):
+    import miniapp
+    await miniapp.command(update, context)
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.args and context.args[0].lower() == "miniapp":
+        import miniapp
+        await miniapp.command(update, context)
+        return
     await cmd_panel(update, context)
     if context.args and context.args[0].lower() == "ai" and update.effective_chat and update.effective_chat.type == "private":
         await context.bot.send_message(
@@ -6714,17 +6775,25 @@ async def deadchaps_sync_loop(app: Application):
                 set_setting("deadchaps_profile_protected", "1" if profile.get("protected") else "0")
             if "matches.read" in scopes:
                 history = await asyncio.wait_for(
-                    client.player_matches(ACCOUNT_ID, limit=20, mode="all", fields="full"),
+                    client.player_matches(ACCOUNT_ID, limit=50, mode="all", fields="full"),
                     timeout=25,
                 )
+                with connect_db() as conn:
+                    mode_stats.restore(conn)
+                    mode_stats.remember(conn, history)
                 match_rows = [m for m in (history.get("matches") or []) if isinstance(m, dict) and m.get("match_id") is not None]
+                with connect_db() as conn:
+                    unknown_ids = [str(r[0]) for r in conn.execute("SELECT match_id FROM matches WHERE match_id NOT IN (SELECT match_id FROM match_modes_verified) ORDER BY start_time DESC LIMIT 100")]
                 due_ids = [
                     str(m["match_id"]) for m in match_rows
                     if _deadchaps_sync_due("match_detail", m["match_id"], 86400)
                 ][:2]
+                due_ids = list(dict.fromkeys(due_ids + [mid for mid in unknown_ids if _deadchaps_sync_due("match_detail", mid, 86400)][:4]))[:6]
                 if due_ids:
                     try:
                         batch_result = await asyncio.wait_for(client.matches(due_ids), timeout=30)
+                        with connect_db() as conn:
+                            mode_stats.remember(conn, batch_result)
                         errors = {str(item.get("id")): str(item.get("code") or "error")
                                   for item in (batch_result.get("errors") or []) if isinstance(item, dict)}
                         for mid in due_ids:
@@ -7243,7 +7312,7 @@ async def daily_report_loop(app: Application):
             if now.hour > 0 or (now.hour == 0 and now.minute >= 10):
                 report_day = now.date() - timedelta(days=1)
                 key = report_day.isoformat()
-                if get_setting("last_daily_report_date") != key:
+                if get_setting("miniapp_notify_daily") != "0" and get_setting("last_daily_report_date") != key:
                     chat_id = get_setting("group_chat_id")
                     if chat_id:
                         wins, losses, total, wr = day_summary(report_day)
@@ -7267,7 +7336,7 @@ async def weekly_report_loop(app: Application):
                 week_start = now.date() - timedelta(days=7)
                 key = week_start.isoformat()
                 chat_id = get_setting("group_chat_id")
-                if chat_id and get_setting("last_weekly_report_key") != key:
+                if chat_id and get_setting("miniapp_notify_weekly") != "0" and get_setting("last_weekly_report_key") != key:
                     wins, losses, total, wr, avg_kda = week_summary(week_start)
                     await app.bot.send_message(
                         chat_id=int(chat_id),
@@ -7283,8 +7352,11 @@ async def weekly_report_loop(app: Application):
 
 
 async def post_init(app: Application):
+    import miniapp
+    import sys
     global BOT_USERNAME
     init_db()
+    await miniapp.start(app, sys.modules[__name__])
     try:
         me = await app.bot.get_me()
         BOT_USERNAME = (me.username or "PetekTrackerBot").lstrip("@")
@@ -7295,8 +7367,9 @@ async def post_init(app: Application):
         app.bot_data["bot_username"] = BOT_USERNAME
         log.exception("Не удалось получить username бота; использую @PetekTrackerBot как резерв")
     try:
-        await app.bot.set_my_commands([
+        commands = [
             BotCommand("start", "Открыть главное меню"),
+            BotCommand("miniapp", "Открыть Tracker Mini App"),
             BotCommand("matches", "История матчей"),
             BotCommand("status", "Что сейчас происходит"),
             BotCommand("deadchaps", "Профиль и статистика DeadChaps"),
@@ -7304,7 +7377,11 @@ async def post_init(app: Application):
             BotCommand("report", "Отчёты"),
             BotCommand("help", "Как пользоваться ботом"),
             BotCommand("setgroup", "Подключить группу"),
-        ])
+        ]
+        from telegram import BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
+        await app.bot.set_my_commands(commands)
+        await app.bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
+        await app.bot.set_my_commands(commands, scope=BotCommandScopeAllGroupChats())
     except Exception:
         log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
     group_chat_id = get_setting("group_chat_id")
@@ -7332,6 +7409,8 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
+    runner = app.bot_data.get("miniapp_runner")
+    if runner: await runner.cleanup()
     for name in ("game_knowledge_task", "hero_cache_task", "poll_task", "live_task", "recent_index_task", "daily_digest_task", "reports_task", "deadchaps_sync_task",
                  "recovery_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
@@ -7356,6 +7435,9 @@ def main():
         .post_shutdown(post_shutdown)
         .build()
     )
+    import miniapp
+    app.add_handler(CommandHandler("miniapp", cmd_miniapp, block=False))
+    app.add_handler(CommandHandler(["miniup", "app"], cmd_miniapp, block=False))
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("panel", cmd_panel))
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:"))

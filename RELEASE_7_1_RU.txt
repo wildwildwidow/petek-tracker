@@ -1,0 +1,8 @@
+7.1 Stability
+Заменить все файлы проекта, включая miniapp.py и miniapp_static. Не удалять Railway Variables и базу.
+PORT=8080
+MINIAPP_URL=https://petek-tracker-production.up.railway.app
+Target Port 8080. После деплоя открыть /healthz: версия 7.1 Mini App Stability.
+Команды /miniapp, /miniup, /app. В группе бот отправит ссылку в личку.
+Если ошибка доступа: проверить /setgroup и членство, либо MINIAPP_ALLOWED_USERS (Telegram ID через запятую).
+В логах искать Mini App ready. Реальные Telegram и Railway не проверены.

@@ -40,10 +40,10 @@ class DeadChapsClient:
         self.transport = transport
         self.budget = budget or DeadChapsBudget(
             database_path,
-            daily_soft_limit=int(os.getenv("DEADCHAPS_DAILY_SOFT_LIMIT", "1500")),
-            daily_hard_limit=int(os.getenv("DEADCHAPS_DAILY_HARD_LIMIT", "2000")),
-            minute_soft_limit=int(os.getenv("DEADCHAPS_MINUTE_SOFT_LIMIT", "20")),
-            minute_hard_limit=int(os.getenv("DEADCHAPS_MINUTE_HARD_LIMIT", "30")),
+            daily_soft_limit=min(1600, int(os.getenv("DEADCHAPS_DAILY_SOFT_LIMIT", "1600"))),
+            daily_hard_limit=min(2000, int(os.getenv("DEADCHAPS_DAILY_HARD_LIMIT", "2000"))),
+            minute_soft_limit=min(24, int(os.getenv("DEADCHAPS_MINUTE_SOFT_LIMIT", "24"))),
+            minute_hard_limit=min(30, int(os.getenv("DEADCHAPS_MINUTE_HARD_LIMIT", "30"))),
         )
         self.last_rate_limit: dict[str, int | None] = {}
         self._init_storage()

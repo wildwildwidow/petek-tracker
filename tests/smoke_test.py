@@ -399,7 +399,7 @@ async def test_match_result_message_name_once():
             "match_id": 1234, "player_match_outcome": 1, "player_kills": 18,
             "player_deaths": 7, "player_assists": 12, "match_duration_s": 2100,
         })
-        assert len(sent) == 1 and sent[0].count("ПЕТЕК") == 1, sent
+        assert len(sent) == 2 and sum(x.count("ПЕТЕК") for x in sent) == 1, sent
         assert "18 / 7 / 12" in sent[0]
         empty_optional = bot.build_match_message({
             "player_match_outcome": 2, "player_kills": 1, "player_deaths": 2,
@@ -754,3 +754,36 @@ def test_match_history_rows_use_end_time_for_display_and_period_filter(tmp_path,
 rating_markup = bot.rating_keyboard("home")
 rating_callbacks = {b.callback_data for row in rating_markup.inline_keyboard for b in row if b.callback_data}
 assert {"panel:ratingprofile", "panel:ratingmatches", "panel:ratingstats:all", "panel:ratingheroes", "panel:ratingrecords", "panel:rating"}.issubset(rating_callbacks)
+
+
+def test_633_invalid_last_hits():
+    assert bot.normalize_last_hits(float('nan')) is None
+    assert bot.normalize_last_hits(float('inf')) is None
+    assert bot.normalize_last_hits(0) == 0
+    assert bot.normalize_last_hits(1500, 600, 1500) is None
+
+
+async def test_633_rating_immutable_keyboard_and_caption(monkeypatch, tmp_path):
+    monkeypatch.setattr(bot, 'DB_PATH', str(tmp_path / 'rating.sqlite'))
+    bot.init_db()
+    original = bot.InlineKeyboardMarkup
+    class ImmutableMarkup:
+        def __init__(self, rows): self.inline_keyboard = tuple(tuple(row) for row in rows)
+    monkeypatch.setattr(bot, 'InlineKeyboardMarkup', ImmutableMarkup)
+    monkeypatch.setattr(bot, 'InputMediaPhoto', lambda **kw: kw)
+    settings = {}
+    monkeypatch.setattr(bot, 'get_setting', settings.get)
+    monkeypatch.setattr(bot, 'set_setting', lambda k,v: settings.__setitem__(k,v))
+    calls = []
+    class Query:
+        data = 'panel:ratingmatches'
+        message = SimpleNamespace(chat_id=1,message_id=2,photo=[object()])
+        async def answer(self): pass
+        async def edit_message_media(self, **kw): calls.append(('media',kw))
+        async def edit_message_caption(self, **kw): calls.append(('caption',kw))
+    query = Query()
+    for _ in range(2):
+        await bot.panel_callback(SimpleNamespace(callback_query=query), SimpleNamespace())
+    assert [c[0] for c in calls] == ['media','caption']
+    assert any(b.callback_data == 'panel:rating' for row in calls[0][1]['reply_markup'].inline_keyboard for b in row)
+    assert 'Винрейт: <b>—</b>' in bot.rating_stats_text()

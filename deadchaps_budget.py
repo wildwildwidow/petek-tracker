@@ -79,16 +79,16 @@ class DeadChapsBudget:
         """Adopt server-reported limits while keeping a 20% safety reserve."""
         if per_minute <= 0 or (per_day is not None and per_day <= 0):
             return
-        self.minute_hard_limit = int(per_minute)
-        self.minute_soft_limit = max(1, int(per_minute * 0.8))
+        self.minute_hard_limit = min(30, int(per_minute))
+        self.minute_soft_limit = max(1, int(self.minute_hard_limit * 0.8))
         if per_day is not None:
-            self.daily_hard_limit = int(per_day)
-            self.daily_soft_limit = max(1, int(per_day * 0.8))
+            self.daily_hard_limit = min(2000, int(per_day))
+            self.daily_soft_limit = max(1, int(self.daily_hard_limit * 0.8))
         else:
             # Unlimited daily tier: retain conservative local protection rather than
             # inventing an unlimited local request budget.
-            self.daily_hard_limit = max(self.daily_hard_limit, 1000000)
-            self.daily_soft_limit = max(self.daily_soft_limit, 800000)
+            self.daily_hard_limit = min(self.daily_hard_limit, 2000)
+            self.daily_soft_limit = min(self.daily_soft_limit, 1600)
 
     def snapshot(self) -> BudgetSnapshot:
         now = int(self.clock())
