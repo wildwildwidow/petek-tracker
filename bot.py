@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "6.26 DeadChaps Foundation"
+BOT_VERSION = "6.29 Purple UX"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -65,6 +65,7 @@ if not LIVE_QUERY_TABLE.replace("_", "").isalnum():
     LIVE_QUERY_TABLE = "player_controller"
 DEADLOCK_API_KEY = os.getenv("DEADLOCK_API_KEY", "").strip()
 DEADCHAPS_API_KEY = os.getenv("DEADCHAPS_API_KEY", "").strip()
+DEADCHAPS_SYNC_SECONDS = max(300, int(os.getenv("DEADCHAPS_SYNC_SECONDS", "1800")))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 # Автоматическая замена устаревших моделей, если Railway хранит старое значение.
@@ -95,6 +96,7 @@ PANEL_IMAGES = {
     "review": Path(__file__).with_name("assets") / "panel_review.jpg",
     "help": Path(__file__).with_name("assets") / "panel_help.jpg",
     "health": Path(__file__).with_name("assets") / "panel_health.jpg",
+    "deadchaps": Path(__file__).with_name("assets") / "panel_health.jpg",
 }
 
 try:
@@ -5517,10 +5519,10 @@ def panel_keyboard(active="home"):
     username = str(BOT_USERNAME or "PetekTrackerBot").strip().lstrip("@")
     ai_url = f"https://t.me/{username}?start=ai"
     sections = [
-        ("home", "✦ Штаб"), ("activity", "◉ Активность"),
+        ("home", "✦ Главная"), ("activity", "◉ Сейчас"),
         ("matches", "🏆 Матчи"), ("stats", "▥ Статистика"),
-        ("review", "⌖ Разбор"), ("health", "⬡ Система"),
-        ("help", "❖ Помощь"),
+        ("review", "⌖ Анализ"), ("deadchaps", "🟣 DeadChaps"),
+        ("health", "⬡ Статус"), ("help", "❔ Как пользоваться"),
     ]
     buttons = {}
     for key, label in sections:
@@ -5530,8 +5532,9 @@ def panel_keyboard(active="home"):
         [InlineKeyboardButton("🤖 Общаться с ИИ", url=ai_url)],
         [buttons["home"], buttons["activity"]],
         [buttons["matches"], buttons["stats"]],
-        [buttons["review"], buttons["health"]],
-        [buttons["help"], InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
+        [buttons["review"], buttons["deadchaps"]],
+        [buttons["health"], buttons["help"]],
+        [InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
     ])
 
 
@@ -5551,19 +5554,21 @@ def panel_home_text():
     snapshot = current_activity_snapshot()
     current_line = render_activity_summary(snapshot) or "Подтверждённой игровой активности сейчас нет."
     return (
-        "<b>⟡ PETEK TRACKER</b>  ·  <i>DEADLOCK FIELD HQ</i>\n"
+        "<b>⟡ PETEK TRACKER</b>  ·  <i>DEADLOCK COMPANION</i>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"{activity}\n\n"
-        "<b>СВОДКА</b>\n"
-        f"{html.escape(current_line[:260])}\n\n"
-        "<b>РАЗДЕЛЫ ШТАБА</b>\n"
-        "◉ Активность — Steam, Discord и запущенные игры\n"
-        "🏆 Матчи — результаты, герои и история Deadlock\n"
-        "▥ Статистика — Souls, K/D/A, урон и темп\n"
-        "⌖ Разбор — ошибки, сильные стороны и советы\n"
-        "⬡ Система — API, Steam, Discord и Ingest\n"
-        "❖ Помощь — команды и возможности\n\n"
-        "🤖 <b>ИИ-собеседник</b> — нажми кнопку выше, чтобы открыть личный диалог.\n\n"
+        "<b>СЕЙЧАС</b>\n"
+        f"{html.escape(current_line[:220])}\n\n"
+        "<b>ЧТО МОЖНО СДЕЛАТЬ</b>\n"
+        "◉ <b>Сейчас</b> — проверить игру и активность\n"
+        "🏆 <b>Матчи</b> — открыть историю, фильтры и результаты\n"
+        "▥ <b>Статистика</b> — посмотреть игровые показатели\n"
+        "⌖ <b>Анализ</b> — открыть разбор матчей и советы\n"
+        "🟣 <b>DeadChaps</b> — профиль, ранг и данные матчей\n"
+        "⬡ <b>Статус</b> — кратко проверить работу бота и источников\n\n"
+        "<b>БЫСТРЫЙ СТАРТ</b>\n"
+        "Нажимай кнопки меню — команды вводить не обязательно. "
+        "Для вопросов нажми «Общаться с ИИ» и открой личный диалог.\n\n"
         f"<i>{now} · {html.escape(TIMEZONE_NAME)}</i>"
     )
 
@@ -5599,7 +5604,13 @@ class _PanelMessageProxy:
         self.text = str(text)
         self.parse_mode = kwargs.get("parse_mode")
         self.reply_markup = kwargs.get("reply_markup")
-        return SimpleNamespace(message_id=0)
+        return self
+
+    async def edit_text(self, text, **kwargs):
+        self.text = str(text)
+        self.parse_mode = kwargs.get("parse_mode", self.parse_mode)
+        self.reply_markup = kwargs.get("reply_markup", self.reply_markup)
+        return self
 
 
 async def _cmd_panel_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5709,18 +5720,30 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = proxy.reply_markup or panel_keyboard("matches")
     elif action == "help":
         text = (
-            "<b>❖ PETEK TRACKER</b>\n\n"
-            "/start — главная панель\n"
-            "/matches — матчи, фильтры и разборы\n"
-            "/status — активность и состояние источников\n"
-            "/ai — проверка ИИ\n"
-            "/report — отчёты · /report now — сводка сейчас\n"
-            "/setgroup — подключить группу\n\n"
-            "Старые команды сохранены для совместимости.\n"
-            "В группе ИИ отвечает на @упоминание или ответ на его сообщение."
+            "<b>❔ КАК ПОЛЬЗОВАТЬСЯ PETEK TRACKER</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<b>1. Просто нажимай кнопки</b>\n"
+            "Вся основная навигация находится под панелью. Команды знать не нужно.\n\n"
+            "<b>2. История матчей</b>\n"
+            "Открой «Матчи», выбери период или результат, затем нажми на матч для подробностей.\n\n"
+            "<b>3. ИИ-помощник</b>\n"
+            "Нажми «Общаться с ИИ» и напиши вопрос обычным языком.\n\n"
+            "<b>4. DeadChaps</b>\n"
+            "Открой одноимённый раздел, чтобы проверить доступ, профиль и историю. Дополнительные инструменты доступны по отдельным командам, но для обычного использования они не нужны.\n\n"
+            "<b>5. Если что-то не работает</b>\n"
+            "Открой «Статус». Если источник временно недоступен, попробуй обновить панель чуть позже.\n\n"
+            "<b>Быстрые команды</b>\n"
+            "/matches — матчи · /status — статус · /ai — ИИ · /report — отчёт · /setgroup — подключить группу.\n\n"
+            "<b>Для группы</b>\n"
+            "Добавь бота в группу и выполни /setgroup. Для ответов ИИ в группе используй @упоминание или ответ на сообщение бота."
         )
+    elif action == "deadchaps":
+        proxy = _PanelMessageProxy(message.chat_id)
+        fake_update = SimpleNamespace(effective_message=proxy, effective_chat=message.chat)
+        await cmd_deadchaps(fake_update, context)
+        text = proxy.text or "<b>DeadChaps пока не вернул данные.</b>"
     else:
-        handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review, "health": cmd_health}
+        handlers = {"activity": cmd_activity, "matches": cmd_matches, "stats": cmd_stats, "review": cmd_review, "health": cmd_status}
         handler = handlers.get(action)
         if handler is None:
             text = "<b>Раздел не найден.</b> Нажми «Обзор» и попробуй снова."
@@ -5798,20 +5821,24 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     caption = (
-        "<b>❔ PETEK TRACKER</b>\n"
-        "/start — главная панель\n"
-        "/matches — матчи, фильтры и разборы\n"
-        "/status — активность и состояние источников\n"
-        "/ai — проверка ИИ\n"
-        "/report — отчёты · /report now — сводка сейчас\n"
-        "/setgroup — подключить эту группу\n\n"
-        "Старые команды сохранены для совместимости, но убраны из меню.\n"
-        "В группе ИИ отвечает на @упоминание или ответ на его сообщение."
+        "<b>❔ PETEK TRACKER — КРАТКОЕ РУКОВОДСТВО</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "• <b>Главная</b> — общая сводка и навигация.\n"
+        "• <b>Сейчас</b> — активность Steam, Discord и Deadlock.\n"
+        "• <b>Матчи</b> — история, фильтры и подробности.\n"
+        "• <b>Статистика</b> — показатели игрока и матчей.\n"
+        "• <b>Анализ</b> — разбор и игровые рекомендации.\n"
+        "• <b>DeadChaps</b> — профиль, ранг и доступные данные API.\n"
+        "• <b>Статус</b> — краткая проверка работы бота и источников.\n\n"
+        "<b>Быстрые команды:</b> /start — меню · /matches — матчи · /status — статус · /ai — ИИ · /report — отчёт · /setgroup — подключить группу.\n"
+        "Обычно достаточно нажимать кнопки под панелью. Для вопросов открой ИИ-чат.\n"
+        "В группе ИИ отвечает на @упоминание или ответ на сообщение бота.\n\n"
+        "Старые команды сохранены для совместимости; расширенные инструменты не отображаются в обычном меню."
     )
     with open(panel_image_for("help"), "rb") as photo:
         await update.effective_message.reply_photo(
             photo=photo, caption=panel_caption(caption), parse_mode="HTML",
-            reply_markup=panel_keyboard(),
+            reply_markup=panel_keyboard("help"),
         )
 
 
@@ -6343,14 +6370,24 @@ async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tier = me.get("tier") or "неизвестен"
         remaining = me.get("remaining", "—")
         reset_in = me.get("reset_in", "—")
-        lines = [
-            "🧩 <b>DeadChaps · доступ ключа</b>",
-            f"Тариф: <b>{html.escape(str(tier))}</b>",
-            f"Остаток в текущем лимите: <b>{remaining}</b> · сброс через {reset_in} сек.",
-            "Разрешения: " + (", ".join(html.escape(str(x)) for x in scopes) if scopes else "не указаны"),
+        scope_labels = [
+            ("players.profile", "Профиль игрока"),
+            ("matches.read", "История и подробности матчей"),
+            ("lobby.read", "Анализ лобби и групп игроков"),
+            ("winchance.read", "Оценка шансов на победу"),
+            ("drafts.write", "Создание и просмотр драфтов"),
         ]
+        lines = [
+            "🟣 <b>DEADCHAPS · ОБЗОР</b>",
+            f"Тариф API: <b>{html.escape(str(tier))}</b>",
+            f"Остаток запросов: <b>{html.escape(str(remaining))}</b> · обновление через {html.escape(str(reset_in))} сек.",
+            "",
+            "<b>ДОСТУПНЫЕ ВОЗМОЖНОСТИ</b>",
+        ]
+        for scope, label in scope_labels:
+            lines.append(("🟢 " if client.has_scope(me, scope) else "⚪ ") + label)
         if client.last_rate_limit.get("limit") is not None:
-            lines.append(f"Лимит ответа API: {client.last_rate_limit['remaining']}/{client.last_rate_limit['limit']}")
+            lines.append(f"Запросы в текущем окне: {client.last_rate_limit['remaining']} из {client.last_rate_limit['limit']}")
         sid = ACCOUNT_ID
         if client.has_scope(me, "players.profile"):
             player = await asyncio.wait_for(client.player(sid), timeout=18)
@@ -6362,7 +6399,7 @@ async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.extend(["", format_recent_matches(history, tz=LOCAL_TZ)])
         else:
             lines.append("\nИстория недоступна: ключу не выдан matches.read.")
-        lines.append("\nТеги лобби, win chance и Draft Tool будут включены после подтверждения соответствующих scopes.")
+        lines.append("\nДанные обновляются автоматически в фоне, когда для этого есть доступ. Нажми «Обновить» в меню, чтобы вернуться к разделам бота.")
         await message.edit_text("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
     except BudgetExceeded as exc:
         await message.edit_text(f"⏳ Локальный предохранитель квоты DeadChaps: {html.escape(str(exc))}. Повтор через {exc.retry_after or '—'} сек.")
@@ -6383,9 +6420,372 @@ async def cmd_deadchaps(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.edit_text("⚠️ Не удалось получить данные DeadChaps. Подробности записаны в журнал без вывода API-ключа.")
 
 
+def _deadchaps_sync_tables():
+    with connect_db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS deadchaps_sync_attempts (
+            endpoint TEXT NOT NULL, entity_id TEXT NOT NULL,
+            attempted_at INTEGER NOT NULL, result_code TEXT,
+            PRIMARY KEY(endpoint, entity_id))""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_dc_sync_attempted ON deadchaps_sync_attempts(attempted_at)")
+
+
+def _deadchaps_sync_due(endpoint, entity_id, cooldown):
+    now = int(datetime.now(timezone.utc).timestamp())
+    with connect_db() as conn:
+        row = conn.execute(
+            "SELECT attempted_at,result_code FROM deadchaps_sync_attempts WHERE endpoint=? AND entity_id=?",
+            (endpoint, str(entity_id)),
+        ).fetchone()
+        if not row:
+            return True
+        prior_code = str(row[1] or "")
+        retry_window = 600 if prior_code in {"match_not_found", "match_in_progress", "temporarily_unavailable"} else cooldown
+        return now - int(row[0] or 0) >= retry_window
+
+
+def _deadchaps_sync_mark(endpoint, entity_id, result_code="ok"):
+    now = int(datetime.now(timezone.utc).timestamp())
+    with connect_db() as conn:
+        conn.execute(
+            """INSERT INTO deadchaps_sync_attempts(endpoint,entity_id,attempted_at,result_code)
+               VALUES(?,?,?,?) ON CONFLICT(endpoint,entity_id) DO UPDATE SET
+               attempted_at=excluded.attempted_at,result_code=excluded.result_code""",
+            (endpoint, str(entity_id), now, str(result_code)[:80]),
+        )
+
+
+async def deadchaps_sync_loop(app: Application):
+    """Low-frequency, scope-aware sync. It never treats a missing API row as absence."""
+    _deadchaps_sync_tables()
+    while True:
+        try:
+            client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
+            me = await asyncio.wait_for(client.me(), timeout=20)
+            scopes = set(me.get("scopes") or [])
+            set_setting("deadchaps_last_sync_at", int(datetime.now(timezone.utc).timestamp()))
+            set_setting("deadchaps_last_sync_error", "")
+            if "players.profile" in scopes:
+                profile = await asyncio.wait_for(client.player(ACCOUNT_ID), timeout=20)
+                set_setting("deadchaps_profile_protected", "1" if profile.get("protected") else "0")
+            if "matches.read" in scopes:
+                history = await asyncio.wait_for(
+                    client.player_matches(ACCOUNT_ID, limit=20, mode="all", fields="full"),
+                    timeout=25,
+                )
+                match_rows = [m for m in (history.get("matches") or []) if isinstance(m, dict) and m.get("match_id") is not None]
+                due_ids = [
+                    str(m["match_id"]) for m in match_rows
+                    if _deadchaps_sync_due("match_detail", m["match_id"], 86400)
+                ][:2]
+                if due_ids:
+                    try:
+                        batch_result = await asyncio.wait_for(client.matches(due_ids), timeout=30)
+                        errors = {str(item.get("id")): str(item.get("code") or "error")
+                                  for item in (batch_result.get("errors") or []) if isinstance(item, dict)}
+                        for mid in due_ids:
+                            _deadchaps_sync_mark("match_detail", mid, errors.get(mid, "ok"))
+                        if "lobby.read" in scopes:
+                            mode_by_id = {str(item.get("match_id")): item.get("mode") for item in match_rows}
+                            for detail in (batch_result.get("matches") or []):
+                                if not isinstance(detail, dict):
+                                    continue
+                                mid = str(detail.get("match_id") or "")
+                                mode = mode_by_id.get(mid)
+                                teams = detail.get("teams") or {}
+                                amber = teams.get("amber") or {}
+                                sapphire = teams.get("sapphire") or {}
+                                ids0 = [p.get("steam_id") for p in (amber.get("players") or []) if isinstance(p, dict) and p.get("steam_id")]
+                                ids1 = [p.get("steam_id") for p in (sapphire.get("players") or []) if isinstance(p, dict) and p.get("steam_id")]
+                                if mode in {"ranked", "unranked"} and ids0 and ids1 and _deadchaps_sync_due("lobby", mid, 604800):
+                                    try:
+                                        await asyncio.wait_for(client.lobby(team0=ids0[:6], team1=ids1[:6], mode=mode, match_id=mid), timeout=20)
+                                        _deadchaps_sync_mark("lobby", mid)
+                                    except DeadChapsError as lobby_exc:
+                                        _deadchaps_sync_mark("lobby", mid, lobby_exc.code)
+                                        if lobby_exc.code not in {"invalid_match_id", "temporarily_unavailable"}:
+                                            log.info("DeadChaps lobby unavailable for match %s: %s", mid, lobby_exc.code)
+                                    break
+                    except DeadChapsError as exc:
+                        for mid in due_ids:
+                            _deadchaps_sync_mark("match_detail", mid, exc.code)
+                        raise
+                if "winchance.read" in scopes:
+                    eligible = []
+                    now_dt = datetime.now(timezone.utc)
+                    for item in match_rows:
+                        mid = str(item["match_id"])
+                        ended = item.get("ended_at")
+                        try:
+                            if isinstance(ended, (int, float)):
+                                ended_dt = datetime.fromtimestamp(ended, timezone.utc)
+                            elif isinstance(ended, str):
+                                ended_dt = datetime.fromisoformat(ended.replace("Z", "+00:00"))
+                            else:
+                                continue
+                            if item.get("mode") in {"ranked", "unranked"} and (now_dt - ended_dt).total_seconds() >= 600 and _deadchaps_sync_due("match_win_chance", mid, 21600):
+                                eligible.append(mid)
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                    if eligible:
+                        mid = eligible[0]
+                        try:
+                            await asyncio.wait_for(client.match_win_chance(mid), timeout=20)
+                            _deadchaps_sync_mark("match_win_chance", mid)
+                        except DeadChapsError as exc:
+                            _deadchaps_sync_mark("match_win_chance", mid, exc.code)
+                            if exc.code not in {"win_chance_not_available", "match_not_found"}:
+                                raise
+            set_setting("deadchaps_last_sync_scopes", ",".join(sorted(scopes)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            set_setting("deadchaps_last_sync_error", str(getattr(exc, "code", type(exc).__name__))[:120])
+            log.warning("DeadChaps sync temporarily unavailable: %s", getattr(exc, "code", type(exc).__name__))
+        await asyncio.sleep(DEADCHAPS_SYNC_SECONDS)
+
+
+async def _deadchaps_client_with_scope(scope):
+    if not DEADCHAPS_API_KEY:
+        raise DeadChapsError("missing_key", "DEADCHAPS_API_KEY не задан.")
+    client = DeadChapsClient(DEADCHAPS_API_KEY, DB_PATH)
+    me = await asyncio.wait_for(client.me(), timeout=18)
+    if not client.has_scope(me, scope):
+        raise DeadChapsError("scope_denied", f"Ключу не выдан scope {scope}.", 403)
+    return client
+
+
+async def _deadchaps_command_error(message, exc):
+    if isinstance(exc, BudgetExceeded):
+        text = f"Лимит запросов: {exc}. Повтор через {exc.retry_after or '—'} сек."
+    elif isinstance(exc, DeadChapsError):
+        if exc.code == "scope_denied":
+            text = "Эта функция недоступна: ключу DeadChaps не выдано нужное разрешение."
+        elif exc.code in {"rate_limited", "temporarily_unavailable"}:
+            text = f"DeadChaps временно ограничил запрос. Повтор через {exc.retry_after or 'несколько'} сек."
+        else:
+            text = f"DeadChaps: {exc.message}"
+    elif isinstance(exc, asyncio.TimeoutError):
+        text = "DeadChaps не ответил вовремя. Попробуй позже."
+    else:
+        log.exception("Ошибка дополнительной команды DeadChaps", exc_info=exc)
+        text = "Не удалось получить данные DeadChaps. Подробности сохранены в журнале."
+    await message.edit_text(html.escape(text))
+
+
+async def cmd_dcmatch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.effective_message.reply_text("Загружаю подробности матча…")
+    try:
+        if not context.args:
+            await message.edit_text("Использование: /dcmatch MATCH_ID")
+            return
+        client = await _deadchaps_client_with_scope("matches.read")
+        data = await asyncio.wait_for(client.match(context.args[0]), timeout=20)
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        await message.edit_text("<b>DeadChaps · матч</b>\n<pre>" + html.escape(text[:3500]) + "</pre>", parse_mode="HTML")
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
+async def cmd_dclobby(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.effective_message.reply_text("Анализирую состав лобби…")
+    try:
+        raw = " ".join(context.args).strip()
+        if "|" not in raw:
+            await message.edit_text("Использование: /dclobby id,id | id,id [ranked|unranked]")
+            return
+        mode = "ranked"
+        parts = raw.rsplit(None, 1)
+        if len(parts) == 2 and parts[1] in {"ranked", "unranked", "standard"}:
+            raw, mode = parts[0], parts[1]
+        left, right = raw.split("|", 1)
+        team0 = [x for x in left.split(",") if x]
+        team1 = [x for x in right.split(",") if x]
+        client = await _deadchaps_client_with_scope("lobby.read")
+        data = await asyncio.wait_for(client.lobby(team0=team0, team1=team1, mode=mode), timeout=20)
+        players = data.get("players") or []
+        parties = data.get("parties") or []
+        lines = [f"<b>Лобби · {html.escape(str(data.get('mode')))}</b>",
+                 f"Игроков: {len(players)} · групп найдено: {len(parties)}",
+                 f"История групп: {'доступна' if data.get('parties_available') else 'недоступна'} · окно {data.get('party_window_days', '—')} дн."]
+        for player in players[:12]:
+            tags = []
+            for tag in player.get("tags") or []:
+                tags.append(str(tag.get("label") or tag.get("name") or tag.get("type") or tag) if isinstance(tag, dict) else str(tag))
+            lines.append(f"• Steam {html.escape(str(player.get('steam_id')))} · команда {player.get('team')} · {html.escape(', '.join(tags)) or 'без тегов'} · {html.escape(str(player.get('status') or ''))}")
+        for party in parties[:8]:
+            lines.append("Группа: " + html.escape(", ".join(str(x) for x in (party.get("members") or []))))
+            for pair in (party.get("pairs") or [])[:5]:
+                lines.append(f"  {html.escape(str(pair.get('a')))} ↔ {html.escape(str(pair.get('b')))}: вместе {pair.get('together', 0)}, против {pair.get('against', 0)}")
+        await message.edit_text("\n".join(lines), parse_mode="HTML")
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
+async def cmd_dcdraft(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.effective_message.reply_text("Проверяю состояние драфта…")
+    try:
+        if not context.args:
+            await message.edit_text("Использование: /dcdraft CODE")
+            return
+        client = await _deadchaps_client_with_scope("drafts.write")
+        data = await asyncio.wait_for(client.draft(context.args[0]), timeout=20)
+        teams = data.get("teams") or {}
+        lines = [f"<b>Draft {html.escape(str(data.get('code')))}</b>",
+                 f"Статус: {html.escape(str(data.get('status')))} · режим: {html.escape(str(data.get('mode')))}"]
+        for key in ("team0", "team1"):
+            team = teams.get(key) or {}
+            lines.append(f"\n<b>{html.escape(str(team.get('name') or key))}</b>")
+            for player in team.get("players") or []:
+                lines.append(f"• {html.escape(str(player.get('name') or player.get('steam_id') or 'Игрок'))} {'✓' if player.get('ready') else '…'}")
+            lines.append("Баны: " + ", ".join(map(str, team.get("bans") or [])))
+            lines.append("Пики: " + ", ".join(map(str, team.get("picks") or [])))
+        lines.append(f"Действий: {len(data.get('actions') or [])} · мест: {len(data.get('seats') or [])}")
+        await message.edit_text("\n".join(lines), parse_mode="HTML")
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
+async def cmd_dcwinmatch(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.effective_message.reply_text("Загружаю историю Win Chance…")
+    try:
+        if not context.args:
+            await message.edit_text("Использование: /dcwinmatch MATCH_ID")
+            return
+        client = await _deadchaps_client_with_scope("winchance.read")
+        data = await asyncio.wait_for(client.match_win_chance(context.args[0]), timeout=20)
+        points = data.get("points") or []
+        winner = data.get("winner")
+        start = points[0].get("team0") if points else None
+        end = points[-1].get("team0") if points else None
+        lines = [
+            f"Win Chance · матч {data.get('match_id')}",
+            f"Точек истории: {len(points)}",
+            f"Победитель по данным API: команда {winner}" if winner in (0, 1) else "Победитель: —",
+            f"Team 0: {start:.1%} → {end:.1%}" if isinstance(start, (int, float)) and isinstance(end, (int, float)) else "Динамика Team 0: —",
+            f"Длительность: {duration_text(data.get('duration_s'))}",
+            "Значения Team 0 — доля модели от 0 до 1, не гарантированный исход."
+        ]
+        await message.edit_text("\n".join(lines))
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
+def deadchaps_health_lines():
+    """Read last persisted DeadChaps /me snapshot without spending API quota."""
+    try:
+        with connect_db() as conn:
+            row = conn.execute(
+                "SELECT payload_json,saved_at FROM deadchaps_api_snapshots WHERE endpoint='/me' ORDER BY saved_at DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return ["DeadChaps: ключ добавлен, scopes ещё не проверялись."]
+        data = json.loads(row[0])
+        age = max(0, int(datetime.now(timezone.utc).timestamp()) - int(row[1]))
+        scopes = data.get("scopes") or []
+        sync_at = int(get_setting("deadchaps_last_sync_at") or 0)
+        sync_age = f"{max(0, int(datetime.now(timezone.utc).timestamp()) - sync_at)} сек. назад" if sync_at else "ещё не запускалась"
+        sync_error = get_setting("deadchaps_last_sync_error") or ""
+        return [
+            f"DeadChaps: тариф {data.get('tier', '—')} · минутный лимит {data.get('per_minute', '—')} · суточный лимит {data.get('per_day') if data.get('per_day') is not None else 'без лимита'}",
+            f"Scopes: {', '.join(scopes) if scopes else 'не указаны'} · последняя проверка {age} сек. назад",
+            f"Фоновая синхронизация: {sync_age}" + (f" · ошибка: {sync_error}" if sync_error else ""),
+        ]
+    except (sqlite3.Error, ValueError, TypeError):
+        return ["DeadChaps: диагностика пока недоступна."]
+
+
+async def cmd_dcdraftnew(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat and update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Создавай драфт в личном чате с ботом: приватная ссылка приглашения не должна попадать в общую группу.")
+        return
+    message = await update.effective_message.reply_text("Создаю драфт…")
+    try:
+        if not context.args:
+            await message.edit_text('Использование: /dcdraftnew {"team0":{"steam_ids":["106448300"]},"team1":{"steam_ids":["123456"]}}')
+            return
+        payload = json.loads(" ".join(context.args))
+        client = await _deadchaps_client_with_scope("drafts.write")
+        data = await asyncio.wait_for(client.create_draft(payload), timeout=25)
+        text = (f"<b>Драфт создан: {html.escape(str(data.get('code')))}</b>\n"
+                f"Ссылка: {html.escape(str(data.get('url') or '—'))}\n"
+                f"Приглашение: {html.escape(str(data.get('join_url') or '—'))}")
+        await message.edit_text(text, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
+async def cmd_dcwinchance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = await update.effective_message.reply_text("Рассчитываю вероятность победы…")
+    try:
+        if not context.args:
+            await message.edit_text('Использование: /dcwinchance {"time_s":1200,"souls":[50000,48000],"kills":[20,18]}')
+            return
+        state = json.loads(" ".join(context.args))
+        client = await _deadchaps_client_with_scope("winchance.read")
+        data = await asyncio.wait_for(client.win_chance(state), timeout=20)
+        percent = data.get("percent") or []
+        lines = [f"Модель: {data.get('model')}", f"Team 0: {percent[0] if len(percent)>0 else '—'}%",
+                 f"Team 1: {percent[1] if len(percent)>1 else '—'}%",
+                 "Это оценка модели, а не фактический результат матча."]
+        await message.edit_text("\n".join(lines))
+    except Exception as exc:
+        await _deadchaps_command_error(message, exc)
+
+
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Compact public alias for the full source-health diagnostics."""
-    await cmd_health(update, context)
+    """Short, user-facing status; technical diagnostics remain available via /health."""
+    initialized = get_setting("initialized") == "1"
+    rows = fetch_recent_matches(1)
+    last_match = "пока нет сохранённых матчей"
+    if rows:
+        last_match = datetime.fromtimestamp(rows[0][1], LOCAL_TZ).strftime("%d.%m.%Y в %H:%M")
+
+    live_id = get_setting("last_live_match_id") or ""
+    live_status = get_setting("live_stream_status") or "ожидание"
+    live_labels = {
+        "active": "идёт, получаю игровые данные",
+        "pending": "найдена, подключаюсь",
+        "retry": "переподключаюсь к матчу",
+        "connecting": "найдена, подключаюсь",
+        "game_running": "Deadlock запущен, матч пока не определён",
+        "idle": "сейчас не подтверждена",
+        "ended": "последний матч завершён",
+        "ожидание": "ожидаю игровые данные",
+    }
+    if live_id and live_status in {"active", "pending", "retry", "connecting"}:
+        live_line = f"найдена (матч {live_id}) — {live_labels.get(live_status, 'получаю данные')}"
+    else:
+        live_line = live_labels.get(live_status, "пока не подтверждена")
+        if not live_id and activity_confirms_deadlock():
+            live_line = "Deadlock запущен, но матч пока не определён"
+
+    history_at = int(get_setting("last_history_sync_at") or 0)
+    history_error = get_setting("last_history_sync_error") or ""
+    if history_error:
+        history_line = "есть проблема с обновлением; подробности — /health"
+    elif history_at:
+        history_line = "обновляется"
+    else:
+        history_line = "ожидает первой синхронизации"
+
+    source_states = {item["key"]: item["state"] for item in source_status_snapshot()}
+    problems = [name for key, name in (("discord", "Discord"), ("steam", "Steam"), ("deadlock_api", "история матчей"), ("ingest", "поиск новых матчей"))
+                if source_states.get(key) in {"ошибка", "устарело", "не подключён"}]
+    source_line = ("Проверка источников: есть временные проблемы — " + ", ".join(problems) + ". Подробности: /health") if problems else "Основные источники: работают"
+    reports_line = "включены" if REPORTS_ENABLED else "выключены"
+    schedule = ", ".join(slot["time_label"] for slot in REPORT_SLOTS)
+
+    await update.effective_message.reply_text(
+        "🩺 СТАТУС ПЕТЕК ТРЕКЕРА\n\n"
+        f"Синхронизация: {'готова' if initialized else 'ещё выполняется'}\n"
+        f"Последний сохранённый матч: {last_match}\n"
+        f"Текущая игра: {live_line}\n"
+        f"История матчей: {history_line}\n"
+        f"{source_line}\n\n"
+        f"Ежедневные отчёты: {reports_line}" + (f" · {schedule} МСК" if REPORTS_ENABLED else "") + "\n\n"
+        "Если Deadlock запущен, но матч не найден, это ещё не означает, что игрок не играет.\n"
+        "Техническая диагностика: /health"
+    )
 
 
 async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -6432,6 +6832,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         ingest_status = "индекс доступен; свежих матчей сейчас нет"
     source_lines = format_source_status_lines()
+    deadchaps_lines = deadchaps_health_lines() if DEADCHAPS_API_KEY else ["DeadChaps: ключ не настроен."]
     recovered_stats = candidate_recovery_stats()
     reports_line = (
         ("включены" if REPORTS_ENABLED else "выключены")
@@ -6470,6 +6871,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Напоминание вернуться в игру: после {INACTIVITY_NUDGE_HOURS} часов без подтверждённых матчей.\n\n"
         "ИСТОЧНИКИ (каждый отдельно)\n"
         + "\n".join(source_lines) + "\n"
+        + "\n".join(deadchaps_lines) + "\n"
         f"Неопознанных матчей из Ingest: {recovered_stats['pending']}"
         f" (старше {CANDIDATE_MAX_AGE_HOURS} ч: {recovered_stats['stale']})\n"
         f"Отчёты за день: {reports_line}\n\n"
@@ -6649,13 +7051,14 @@ async def post_init(app: Application):
         log.exception("Не удалось получить username бота; использую @PetekTrackerBot как резерв")
     try:
         await app.bot.set_my_commands([
-            BotCommand("start", "Главная панель"),
-            BotCommand("matches", "Матчи, фильтры и разборы"),
-            BotCommand("status", "Активность и состояние источников"),
-            BotCommand("deadchaps", "Ранг, ладдер и профиль DeadChaps"),
-            BotCommand("ai", "Проверка ИИ и диалог"),
-            BotCommand("report", "Отчёты и ручная сводка"),
-            BotCommand("setgroup", "Подключить эту группу"),
+            BotCommand("start", "Открыть главное меню"),
+            BotCommand("matches", "История матчей"),
+            BotCommand("status", "Что сейчас происходит"),
+            BotCommand("deadchaps", "Профиль и статистика DeadChaps"),
+            BotCommand("ai", "Задать вопрос ИИ"),
+            BotCommand("report", "Отчёты"),
+            BotCommand("help", "Как пользоваться ботом"),
+            BotCommand("setgroup", "Подключить группу"),
         ])
     except Exception:
         log.exception("Не удалось обновить меню команд Telegram; продолжаю запуск")
@@ -6675,6 +7078,8 @@ async def post_init(app: Application):
     app.bot_data["recovery_task"] = asyncio.create_task(recovery_loop(app))
     app.bot_data["inactivity_task"] = asyncio.create_task(inactivity_nudge_loop(app))
     app.bot_data["roast_task"] = asyncio.create_task(spontaneous_roast_loop(app))
+    if DEADCHAPS_API_KEY:
+        app.bot_data["deadchaps_sync_task"] = asyncio.create_task(deadchaps_sync_loop(app))
     if STEAM_API_KEY:
         app.bot_data["steam_presence_task"] = asyncio.create_task(steam_presence_loop(app))
     if DISCORD_BOT_TOKEN:
@@ -6682,7 +7087,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
-    for name in ("game_knowledge_task", "hero_cache_task", "poll_task", "live_task", "recent_index_task", "daily_digest_task", "reports_task",
+    for name in ("game_knowledge_task", "hero_cache_task", "poll_task", "live_task", "recent_index_task", "daily_digest_task", "reports_task", "deadchaps_sync_task",
                  "recovery_task", "inactivity_task", "roast_task", "steam_presence_task", "discord_presence_task"):
         task = app.bot_data.get(name)
         if task:
@@ -6715,6 +7120,12 @@ def main():
     app.add_handler(CommandHandler("setgroup", cmd_setgroup))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("deadchaps", cmd_deadchaps))
+    app.add_handler(CommandHandler("dcmatch", cmd_dcmatch))
+    app.add_handler(CommandHandler("dclobby", cmd_dclobby))
+    app.add_handler(CommandHandler("dcdraft", cmd_dcdraft))
+    app.add_handler(CommandHandler("dcdraftnew", cmd_dcdraftnew))
+    app.add_handler(CommandHandler("dcwinchance", cmd_dcwinchance))
+    app.add_handler(CommandHandler("dcwinmatch", cmd_dcwinmatch))
     app.add_handler(CommandHandler("report", cmd_report))
     # Keep every command documented in /help actually registered.
     app.add_handler(CommandHandler("ai", cmd_ai))

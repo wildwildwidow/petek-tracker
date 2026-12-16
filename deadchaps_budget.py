@@ -1,4 +1,4 @@
-"""Persistent request-budget guard for DeadChaps Basic.
+"""Persistent request-budget guard for DeadChaps tiers.
 
 This module deliberately knows nothing about DeadChaps endpoints or auth headers.
 The API adapter must call reserve() immediately before every real HTTP request.
@@ -65,18 +65,37 @@ class DeadChapsBudget:
                 CREATE TABLE IF NOT EXISTS deadchaps_request_usage (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     requested_at INTEGER NOT NULL,
-                    purpose TEXT NOT NULL DEFAULT 'general'
+                    purpose TEXT NOT NULL DEFAULT 'general',
+                    units INTEGER NOT NULL DEFAULT 1
                 )
             """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(deadchaps_request_usage)").fetchall()}
+            if "units" not in columns:
+                conn.execute("ALTER TABLE deadchaps_request_usage ADD COLUMN units INTEGER NOT NULL DEFAULT 1")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deadchaps_usage_time ON deadchaps_request_usage(requested_at)")
             conn.execute("DELETE FROM deadchaps_request_usage WHERE requested_at < ?", (int(self.clock()) - 172800,))
+
+    def configure_from_me(self, *, per_minute: int, per_day: int | None):
+        """Adopt server-reported limits while keeping a 20% safety reserve."""
+        if per_minute <= 0 or (per_day is not None and per_day <= 0):
+            return
+        self.minute_hard_limit = int(per_minute)
+        self.minute_soft_limit = max(1, int(per_minute * 0.8))
+        if per_day is not None:
+            self.daily_hard_limit = int(per_day)
+            self.daily_soft_limit = max(1, int(per_day * 0.8))
+        else:
+            # Unlimited daily tier: retain conservative local protection rather than
+            # inventing an unlimited local request budget.
+            self.daily_hard_limit = max(self.daily_hard_limit, 1000000)
+            self.daily_soft_limit = max(self.daily_soft_limit, 800000)
 
     def snapshot(self) -> BudgetSnapshot:
         now = int(self.clock())
         daily_window_start = now - 86400
         with self._connect() as conn:
             daily = conn.execute(
-                "SELECT COUNT(*) FROM deadchaps_request_usage WHERE requested_at > ?", (daily_window_start,)
+                "SELECT COALESCE(SUM(units),0) FROM deadchaps_request_usage WHERE requested_at > ?", (daily_window_start,)
             ).fetchone()[0]
             minute = conn.execute(
                 "SELECT COUNT(*) FROM deadchaps_request_usage WHERE requested_at > ?", (now - 60,)
@@ -84,21 +103,24 @@ class DeadChapsBudget:
         return BudgetSnapshot(int(daily), int(minute), self.daily_soft_limit,
                               self.daily_hard_limit, self.minute_soft_limit, self.minute_hard_limit)
 
-    def reserve(self, purpose: str = "general", *, critical: bool = False) -> BudgetSnapshot:
-        """Atomically reserve one request before sending it; enforce rolling 24h/60s windows."""
+    def reserve(self, purpose: str = "general", *, critical: bool = False,
+                daily_units: int = 1) -> BudgetSnapshot:
+        """Reserve one minute request and its documented per-id daily cost."""
+        if not isinstance(daily_units, int) or daily_units < 1:
+            raise ValueError("daily_units must be a positive integer")
         now = int(self.clock())
         daily_window_start = now - 86400
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             daily = int(conn.execute(
-                "SELECT COUNT(*) FROM deadchaps_request_usage WHERE requested_at > ?", (daily_window_start,)
+                "SELECT COALESCE(SUM(units),0) FROM deadchaps_request_usage WHERE requested_at > ?", (daily_window_start,)
             ).fetchone()[0])
             minute = int(conn.execute(
                 "SELECT COUNT(*) FROM deadchaps_request_usage WHERE requested_at > ?", (now - 60,)
             ).fetchone()[0])
             daily_cap = self.daily_hard_limit if critical else self.daily_soft_limit
             minute_cap = self.minute_hard_limit if critical else self.minute_soft_limit
-            if daily >= daily_cap:
+            if daily + daily_units > daily_cap:
                 raise BudgetExceeded(
                     "Daily DeadChaps request budget is exhausted" if critical else
                     "Daily planned budget reached; preserving reserve for critical recovery",
@@ -114,12 +136,12 @@ class DeadChapsBudget:
                 ).fetchone()[0]
                 raise BudgetExceeded("DeadChaps per-minute request budget reached", retry_after=max(1, int(oldest or now) + 60 - now))
             conn.execute(
-                "INSERT INTO deadchaps_request_usage(requested_at,purpose) VALUES(?,?)",
-                (now, str(purpose)[:80]),
+                "INSERT INTO deadchaps_request_usage(requested_at,purpose,units) VALUES(?,?,?)",
+                (now, str(purpose)[:80], daily_units),
             )
             conn.execute("DELETE FROM deadchaps_request_usage WHERE requested_at < ?", (now - 172800,))
             conn.commit()
-            daily += 1
+            daily += daily_units
             minute += 1
         return BudgetSnapshot(daily, minute, self.daily_soft_limit,
                               self.daily_hard_limit, self.minute_soft_limit, self.minute_hard_limit)

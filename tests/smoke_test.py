@@ -117,6 +117,12 @@ async def _test_ingest_wakeup():
 asyncio.run(_test_ingest_wakeup())
 for key, asset in bot.PANEL_IMAGES.items():
     assert asset.is_file(), f"Missing panel image: {key} -> {asset}"
+menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
+assert "panel:deadchaps" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:health" in menu_callbacks
+menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
+assert "panel:deadchaps" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:health" in menu_callbacks
 
 # Every command function must be registered; the help text names the actual command set.
 source = (ROOT / "bot.py").read_text(encoding="utf-8")
@@ -456,7 +462,7 @@ async def test_live_sse_stream_end_to_end():
 
 async def test_panel_transitions():
     old_keyboard, old_media, old_set, old_home = bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text
-    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review", "health")}
+    old_handlers = {name: getattr(bot, f"cmd_{name}") for name in ("activity", "matches", "stats", "review", "health", "status", "deadchaps")}
     saved = {}
     bot.panel_keyboard = lambda active="home": "keyboard"
     bot.set_setting = lambda key, value: saved.__setitem__(key, str(value))
@@ -474,7 +480,7 @@ async def test_panel_transitions():
         message_id = 456
         chat = SimpleNamespace(id=123, type="private")
     try:
-        for action in ("home", "activity", "matches", "stats", "review", "health", "help"):
+        for action in ("home", "activity", "matches", "stats", "review", "health", "deadchaps", "help"):
             captured = {}
             class Query:
                 data = f"panel:{action}"
@@ -489,6 +495,7 @@ async def test_panel_transitions():
             assert "ИИ-чат" not in captured["media"].caption
             if action == "home": assert "HOME VIEW" in captured["media"].caption
             elif action == "help": assert "/matches" in captured["media"].caption and "/status" in captured["media"].caption
+            elif action == "health": assert "VIEW status" in captured["media"].caption
             else: assert f"VIEW {action}" in captured["media"].caption
     finally:
         bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text = old_keyboard, old_media, old_set, old_home

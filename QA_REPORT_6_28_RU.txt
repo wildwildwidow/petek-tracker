@@ -1,0 +1,22 @@
+PETEK TRACKER 6.28 — QA REPORT
+==============================
+
+- py_compile bot.py deadchaps_client.py deadchaps_budget.py: PASS.
+- pytest -q: 29 passed.
+- Тестируются auth header/path, scope_denied, Retry-After, protected privacy,
+  budget guard, batch POST /players и POST /matches, GET /lobby,
+  POST /win-chance, GET historical win chance, POST /drafts,
+  GET /drafts/{code}, локальная валидация и malformed JSON.
+- API transport в тестах — httpx.MockTransport; production API не вызывался.
+- Фоновая синхронизация ограничена scopes, кэшем, максимум 2 новыми
+  match details за цикл, одной Lobby-проверкой из полученных деталей и
+  исторической Win Chance с cooldown.
+- Batch-лимиты проверяются с учётом стоимости каждого ID за сутки.
+- Исходные тесты проекта сохранены и проходят.
+
+НЕ ПРОВЕРЕНО:
+- Фактические scopes и тариф DEADCHAPS_API_KEY.
+- Реальные ответы DeadChaps из Railway.
+- Поведение Telegram/Discord в production.
+- Автоматическая live-сверка матчей, полноценная статистическая витрина
+  и полная аналитика исторических lobby/draft данных.

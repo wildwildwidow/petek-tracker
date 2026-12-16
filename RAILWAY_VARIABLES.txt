@@ -113,8 +113,13 @@ DISCORD DEVELOPER PORTAL (не переменная):
 ROAST_MIN_INTERVAL_MINUTES=240
 ROAST_MAX_INTERVAL_MINUTES=360
 
-DEADCHAPS BASIC (лимиты владельца): 2 000 запросов за 24 часа и 30 запросов
-за 60 секунд. В проект добавлен независимый SQLite quota guard: плановый
-предел 1 500/24ч и 20/60с, critical резерв до жёстких лимитов. Guard пока
-не подключён к HTTP-клиенту: сначала требуется официальный OpenAPI/Swagger
-контракт DeadChaps. DEADCHAPS_API_KEY не менять и не передавать в чат.
+DEADCHAPS:
+- DEADCHAPS_API_KEY — существующий ключ DeadChaps, не менять и не передавать в чат.
+- Клиент читает фактические per_minute/per_day из /me и оставляет 20% резерва.
+- SQLite хранит расход, GET-кэш и историю снимков API.
+- Необязательные лимиты-предохранители:
+  DEADCHAPS_DAILY_SOFT_LIMIT=1500
+  DEADCHAPS_DAILY_HARD_LIMIT=2000
+  DEADCHAPS_MINUTE_SOFT_LIMIT=20
+  DEADCHAPS_MINUTE_HARD_LIMIT=30
+DEADCHAPS_SYNC_SECONDS=1800
