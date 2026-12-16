@@ -5591,7 +5591,7 @@ def panel_keyboard(active="home"):
     sections = [
         ("home", "✦ Главная"), ("activity", "◉ Сейчас"),
         ("matches", "🏆 Матчи"), ("stats", "▥ Статистика"),
-        ("review", "⌖ Анализ"), ("deadchaps", "🟣 DeadChaps"),
+        ("review", "⌖ Анализ"), ("rating", "🏆 Рейтинг"),
         ("health", "⬡ Статус"), ("help", "❔ Как пользоваться"),
     ]
     buttons = {}
@@ -5602,7 +5602,7 @@ def panel_keyboard(active="home"):
         [InlineKeyboardButton("🤖 Общаться с ИИ", url=ai_url)],
         [buttons["home"], buttons["activity"]],
         [buttons["matches"], buttons["stats"]],
-        [buttons["review"], buttons["deadchaps"]],
+        [buttons["review"], buttons["rating"]],
         [buttons["health"], buttons["help"]],
         [InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
     ])
@@ -5634,7 +5634,7 @@ def panel_home_text():
         "🏆 <b>Матчи</b> — открыть историю, фильтры и результаты\n"
         "▥ <b>Статистика</b> — посмотреть игровые показатели\n"
         "⌖ <b>Анализ</b> — открыть разбор матчей и советы\n"
-        "🟣 <b>DeadChaps</b> — профиль, ранг и данные матчей\n"
+        "🏆 <b>Рейтинг</b> — профиль Петька, матчи, винрейт, герои и рекорды\n"
         "⬡ <b>Статус</b> — кратко проверить работу бота и источников\n\n"
         "<b>БЫСТРЫЙ СТАРТ</b>\n"
         "Нажимай кнопки меню — команды вводить не обязательно. "
@@ -5735,23 +5735,74 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.exception("Не удалось сообщить об ошибке /panel")
 
 
-def deadchaps_keyboard(section="home", page=0, mode="all"):
+def rating_keyboard(section="home", page=0, mode="all"):
     rows = []
     if section == "home":
-        rows += [
-            [InlineKeyboardButton("👤 Мой профиль", callback_data="panel:dcprofile"), InlineKeyboardButton("🏆 Мои матчи", callback_data="panel:dcmatches:0:all")],
-            [InlineKeyboardButton("📊 Статистика", callback_data="panel:dcprofile"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:deadchaps")],
+        rows = [
+            [InlineKeyboardButton("👤 Профиль Петька", callback_data="panel:ratingprofile")],
+            [InlineKeyboardButton("🏆 История матчей", callback_data="panel:ratingmatches"), InlineKeyboardButton("📊 Статистика", callback_data="panel:ratingstats:all")],
+            [InlineKeyboardButton("🦸 Герои", callback_data="panel:ratingheroes"), InlineKeyboardButton("🏅 Личные рекорды", callback_data="panel:ratingrecords")],
+            [InlineKeyboardButton("🔄 Обновить", callback_data="panel:rating")],
         ]
     elif section == "profile":
-        rows += [[InlineKeyboardButton("🏆 История матчей", callback_data="panel:dcmatches:0:all"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:dcprofile")]]
+        rows = [[InlineKeyboardButton("⬅️ К рейтингу", callback_data="panel:rating"), InlineKeyboardButton("🔄 Обновить", callback_data="panel:ratingprofile")]]
     elif section == "matches":
-        rows += [[InlineKeyboardButton(("• " if mode == v else "") + label, callback_data=f"panel:dcmatches:0:{v}") for v,label in (("all","Все"),("ranked","Ранг"),("unranked","Обычные"))]]
-        rows += [[InlineKeyboardButton("⬅️", callback_data=f"panel:dcmatches:{max(0,page-1)}:{mode}"), InlineKeyboardButton(f"Стр. {page+1}", callback_data=f"panel:dcmatches:{page}:{mode}"), InlineKeyboardButton("➡️", callback_data=f"panel:dcmatches:{page+1}:{mode}")]]
-        rows += [[InlineKeyboardButton("👤 Профиль", callback_data="panel:dcprofile"), InlineKeyboardButton("🔄 Обновить", callback_data=f"panel:dcmatches:{page}:{mode}")]]
-    elif section == "match":
-        rows += [[InlineKeyboardButton("⬅️ К матчам", callback_data="panel:dcmatches:0:all"), InlineKeyboardButton("🟣 DeadChaps", callback_data="panel:deadchaps")]]
-    rows += [[InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")]]
+        rows = [[InlineKeyboardButton("📊 Винрейт и статистика", callback_data="panel:ratingstats:all")], [InlineKeyboardButton("⬅️ К рейтингу", callback_data="panel:rating")]]
+    elif section == "stats":
+        rows = [[InlineKeyboardButton(("• " if mode == v else "") + label, callback_data=f"panel:ratingstats:{v}") for v,label in (("day","День"),("week","Неделя"),("month","Месяц"),("all","Всё время"))], [InlineKeyboardButton("⬅️ К рейтингу", callback_data="panel:rating")]]
+    else:
+        rows = [[InlineKeyboardButton("⬅️ К рейтингу", callback_data="panel:rating")]]
+    rows.append([InlineKeyboardButton("⌂ Главное меню", callback_data="panel:home")])
     return InlineKeyboardMarkup(rows)
+
+
+def rating_stats_text(period="all"):
+    now = datetime.now(LOCAL_TZ)
+    labels = {"day":"сегодня", "week":"эта неделя", "month":"этот месяц", "all":"всё время"}
+    clauses = ["outcome IN (1,2)"]; params=[]
+    if period in {"day","week","month"}:
+        if period == "day": start=now.replace(hour=0,minute=0,second=0,microsecond=0)
+        elif period == "week": start=(now-timedelta(days=now.weekday())).replace(hour=0,minute=0,second=0,microsecond=0)
+        else: start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+        clauses.append("(start_time + COALESCE(duration,0)) >= ?"); params.append(int(start.timestamp()))
+    with connect_db() as conn:
+        rows=conn.execute("SELECT outcome,kills,deaths,assists FROM matches WHERE "+" AND ".join(clauses),params).fetchall()
+    total=len(rows); wins=sum(1 for r in rows if r[0]==1); losses=total-wins
+    wr=wins/total*100 if total else 0
+    avg=lambda i: sum((r[i] or 0) for r in rows)/total if total else 0
+    return (f"<b>📊 СТАТИСТИКА ПЕТЬКА</b> · {labels.get(period,'всё время')}\n\n"
+            f"Матчей: <b>{total}</b>\n🏆 Победы: <b>{wins}</b>\n💀 Поражения: <b>{losses}</b>\n"
+            f"🎯 Винрейт: <b>{wr:.1f}%</b>\n⚔️ Средний K/D/A: <b>{avg(1):.1f} / {avg(2):.1f} / {avg(3):.1f}</b>")
+
+
+def rating_heroes_text():
+    with connect_db() as conn:
+        rows=conn.execute("SELECT hero_id, COUNT(*), SUM(CASE WHEN outcome=1 THEN 1 ELSE 0 END), SUM(CASE WHEN outcome=2 THEN 1 ELSE 0 END) FROM matches WHERE outcome IN (1,2) AND hero_id IS NOT NULL GROUP BY hero_id ORDER BY COUNT(*) DESC LIMIT 20").fetchall()
+    if not rows: return "<b>🦸 ГЕРОИ ПЕТЬКА</b>\nПока нет сохранённых матчей с данными о героях."
+    lines=["<b>🦸 ГЕРОИ ПЕТЬКА</b>", "Матчи · победы · поражения · винрейт", ""]
+    for hid,games,wins,losses in rows:
+        wr=(wins or 0)/games*100 if games else 0
+        lines.append(f"• <b>{html.escape(hero_name(hid))}</b> — {games} · {wins or 0}/{losses or 0} · {wr:.1f}%")
+    return "\n".join(lines)
+
+
+def rating_records_text():
+    with connect_db() as conn:
+        rows=conn.execute("SELECT match_id,start_time,kills,net_worth,last_hits,duration FROM matches WHERE outcome IN (1,2) ORDER BY start_time DESC LIMIT 1000").fetchall()
+    if not rows: return "<b>🏅 ЛИЧНЫЕ РЕКОРДЫ ПЕТЬКА</b>\nПока нет данных."
+    valid_hits=[(int(r[4]),r) for r in rows if r[4] is not None and 0 < int(r[4]) < 2000]
+    valid_souls=[(int(r[3]),r) for r in rows if r[3] is not None and 0 < int(r[3]) < 100000]
+    best_kills=max((int(r[2] or 0) for r in rows),default=0)
+    lines=["<b>🏅 ЛИЧНЫЕ РЕКОРДЫ ПЕТЬКА</b>"]
+    lines.append(f"⚔️ Убийства за матч: <b>{best_kills or '—'}</b>")
+    lines.append(f"🌾 Добивания крипов: <b>{max((v for v,_ in valid_hits),default='—')}</b>")
+    lines.append(f"💰 Финальный Net Worth: <b>{max((v for v,_ in valid_souls),default='—')}</b>")
+    lines.append("\nПоказатели считаются отдельно: добивания не смешиваются с душами.")
+    return "\n".join(lines)
+
+
+def deadchaps_keyboard(section="home", page=0, mode="all"):
+    return rating_keyboard(section, page, mode)
 
 
 async def deadchaps_panel_view(action, page=0, mode="all", match_id=None):
@@ -5894,7 +5945,33 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>Для группы</b>\n"
             "Добавь бота в группу и выполни /setgroup. Для ответов ИИ в группе используй @упоминание или ответ на сообщение бота."
         )
+    elif action == "rating":
+        text = "<b>🏆 РЕЙТИНГ · ПЕТЬКА</b>\n\nВыбери раздел. Профиль показывает актуальные данные ранга из подключённого источника; история и статистика строятся по сохранённым матчам."
+        keyboard = rating_keyboard("home")
+    elif action == "ratingprofile":
+        text, keyboard = await deadchaps_panel_view("dcprofile")
+        text = text.replace("МОЙ ПРОФИЛЬ", "ПРОФИЛЬ ПЕТЬКА").replace("Мой профиль", "Профиль Петька")
+        text = re.sub(r"🎮 <b>.*?</b>", "🎮 <b>Петька</b>", text, count=1)
+        keyboard = rating_keyboard("profile")
+    elif action == "ratingmatches":
+        text, page, max_page = panel_matches_view(0, "all", "all", "all")
+        rows,total,_,_=panel_match_rows(0,"all","all","all")
+        with connect_db() as conn:
+            w,l=conn.execute("SELECT SUM(outcome=1),SUM(outcome=2) FROM matches WHERE outcome IN (1,2)").fetchone()
+        total_results=int(w or 0)+int(l or 0); wr=(int(w or 0)/total_results*100) if total_results else 0
+        text=text.replace("Матчей:", f"Винрейт: <b>{wr:.1f}%</b> · {int(w or 0)} побед / {int(l or 0)} поражений\nМатчей:")
+        keyboard=panel_matches_keyboard(page,max_page,"all","all","all")
+        keyboard.inline_keyboard.append([InlineKeyboardButton("⬅️ К рейтингу",callback_data="panel:rating")])
+    elif action == "ratingstats":
+        period=parts[2] if len(parts)>2 else "all"
+        text=rating_stats_text(period); keyboard=rating_keyboard("stats",mode=period)
+    elif action == "ratingheroes":
+        text=rating_heroes_text(); keyboard=rating_keyboard("other")
+    elif action == "ratingrecords":
+        text=rating_records_text(); keyboard=rating_keyboard("other")
     elif action in {"deadchaps", "dcprofile", "dcmatches", "dcmatch"}:
+        # Legacy callback aliases remain valid for older pinned keyboards.
+
         page = int(parts[2]) if action == "dcmatches" and len(parts) > 2 else 0
         mode = parts[3] if action == "dcmatches" and len(parts) > 3 else "all"
         match_id = parts[2] if action == "dcmatch" and len(parts) > 2 else None
@@ -5996,7 +6073,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• <b>Матчи</b> — история, фильтры и подробности.\n"
         "• <b>Статистика</b> — показатели игрока и матчей.\n"
         "• <b>Анализ</b> — разбор и игровые рекомендации.\n"
-        "• <b>DeadChaps</b> — профиль, ранг и доступные данные API.\n"
+        "• <b>Рейтинг</b> — профиль Петька, история матчей, статистика, герои и рекорды.\n"
         "• <b>Статус</b> — краткая проверка работы бота и источников.\n\n"
         "<b>Быстрые команды:</b> /start — меню · /matches — матчи · /status — статус · /ai — ИИ · /report — отчёт · /setgroup — подключить группу.\n"
         "Обычно достаточно нажимать кнопки под панелью. Для вопросов открой ИИ-чат.\n"

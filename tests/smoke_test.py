@@ -118,10 +118,10 @@ asyncio.run(_test_ingest_wakeup())
 for key, asset in bot.PANEL_IMAGES.items():
     assert asset.is_file(), f"Missing panel image: {key} -> {asset}"
 menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
-assert "panel:deadchaps" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:rating" in menu_callbacks and "panel:help" in menu_callbacks
 assert "panel:health" in menu_callbacks
 menu_callbacks = {button.callback_data for row in bot.panel_keyboard().inline_keyboard for button in row if button.callback_data}
-assert "panel:deadchaps" in menu_callbacks and "panel:help" in menu_callbacks
+assert "panel:rating" in menu_callbacks and "panel:help" in menu_callbacks
 assert "panel:health" in menu_callbacks
 
 # Every command function must be registered; the help text names the actual command set.
@@ -480,7 +480,7 @@ async def test_panel_transitions():
         message_id = 456
         chat = SimpleNamespace(id=123, type="private")
     try:
-        for action in ("home", "activity", "matches", "stats", "review", "health", "deadchaps", "help"):
+        for action in ("home", "activity", "matches", "stats", "review", "health", "rating", "help"):
             captured = {}
             class Query:
                 data = f"panel:{action}"
@@ -489,10 +489,10 @@ async def test_panel_transitions():
                 async def edit_message_media(self, **kwargs): captured.update(kwargs)
             update = SimpleNamespace(callback_query=Query())
             await bot.panel_callback(update, SimpleNamespace(bot=FakeBot()))
-            if action == "deadchaps":
+            if action == "rating":
                 markup = captured.get("reply_markup")
                 callbacks = {b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data}
-                assert "panel:dcprofile" in callbacks and "panel:dcmatches:0:all" in callbacks, callbacks
+                assert "panel:ratingprofile" in callbacks and "panel:ratingmatches" in callbacks, callbacks
             else:
                 assert captured.get("reply_markup") == "keyboard", (action, captured)
             assert captured.get("media") is not None, action
@@ -501,7 +501,7 @@ async def test_panel_transitions():
             if action == "home": assert "HOME VIEW" in captured["media"].caption
             elif action == "help": assert "/matches" in captured["media"].caption and "/status" in captured["media"].caption
             elif action == "health": assert "VIEW status" in captured["media"].caption
-            elif action == "deadchaps": assert "DeadChaps" in captured["media"].caption
+            elif action == "rating": assert "РЕЙТИНГ" in captured["media"].caption
             else: assert f"VIEW {action}" in captured["media"].caption
     finally:
         bot.panel_keyboard, bot.InputMediaPhoto, bot.set_setting, bot.panel_home_text = old_keyboard, old_media, old_set, old_home
@@ -749,3 +749,8 @@ def test_match_history_rows_use_end_time_for_display_and_period_filter(tmp_path,
     assert "KDA 9/2/4" in label
     assert "987654321" not in label
     assert "30 мин" not in label
+
+# Rating section has real navigation destinations and period-specific win-rate view.
+rating_markup = bot.rating_keyboard("home")
+rating_callbacks = {b.callback_data for row in rating_markup.inline_keyboard for b in row if b.callback_data}
+assert {"panel:ratingprofile", "panel:ratingmatches", "panel:ratingstats:all", "panel:ratingheroes", "panel:ratingrecords", "panel:rating"}.issubset(rating_callbacks)
