@@ -38,7 +38,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("petek-tracker")
 
-BOT_VERSION = "9.7 AI Stability"
+DISCORD_MATCH_NOTIFY = None
+BOT_VERSION = "10.0"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ACCOUNT_ID = os.getenv("DEADLOCK_ACCOUNT_ID", "1139961687").strip()
 STEAM_ID64 = os.getenv("STEAM_ID64", "76561199100227415").strip()
@@ -3146,6 +3147,9 @@ async def flush_pending_notifications(bot, client, chat_id):
         try:
             await send_match(bot, int(chat_id), payload)
             mark_match_notified(match_id)
+            if DISCORD_MATCH_NOTIFY:
+                try: await asyncio.wait_for(DISCORD_MATCH_NOTIFY(payload), 5)
+                except Exception: log.warning("Discord match notification failed", exc_info=True)
             sent += 1
             sent_rows.append(row)
             try:
@@ -3475,11 +3479,10 @@ def store_history_matches(history, notify_max_age_hours=None):
     placeholders = ",".join("?" for _ in ids)
     try:
         with connect_db() as conn:
-            existing = {
-                int(row[0]) for row in conn.execute(
-                    f"SELECT match_id FROM matches WHERE match_id IN ({placeholders})", ids
-                ).fetchall()
-            }
+            existing = set()
+            for offset in range(0, len(ids), 500):
+                batch = ids[offset:offset+500]
+                existing.update(int(row[0]) for row in conn.execute("SELECT match_id FROM matches WHERE match_id IN (" + ",".join("?" for _ in batch) + ")", batch))
     except Exception:
         existing = set()
     cutoff = _utc_now() - max(1, int(notify_max_age_hours or MATCH_NOTIFY_MAX_AGE_HOURS)) * 3600
@@ -5225,6 +5228,13 @@ async def run_discord_presence(app: Application):
     intents.members = True
     client = discord.Client(intents=intents)
 
+    global DISCORD_MATCH_NOTIFY
+    bridge_sync = None
+    if allowed_guild_id:
+        import discord_bridge
+        channel_id = int(os.getenv("DISCORD_CHANNEL_ID", "0") or 0)
+        bridge_sync, DISCORD_MATCH_NOTIFY = discord_bridge.register(client, sys.modules[__name__], allowed_guild_id, channel_id)
+
     async def record_presence(guild_id, status, activities, notify=True):
         status_text = str(status or "offline").lower()
         activity_names = []
@@ -5292,6 +5302,9 @@ async def run_discord_presence(app: Application):
 
     @client.event
     async def on_ready():
+        if bridge_sync:
+            try: await bridge_sync()
+            except Exception: log.exception("Discord command sync failed")
         guilds = [g for g in client.guilds if allowed_guild_id is None or g.id == allowed_guild_id]
         previous_connect_at = int(get_setting("discord_connected_at") or 0)
         set_setting("discord_connected_at", int(datetime.now(timezone.utc).timestamp()))
@@ -5608,19 +5621,21 @@ def panel_keyboard(active="home"):
     from miniapp import main_link, website_url
     username = str(BOT_USERNAME or "PetekTrackerBot").strip().lstrip("@")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🟣 Открыть PETEK TRACKER", url=main_link(username))],
+        [InlineKeyboardButton("🎮 Открыть приложение", url=main_link(username))],
         *([[InlineKeyboardButton("🌐 Открыть сайт", url=website_url())]] if website_url() else []),
-        [InlineKeyboardButton("◉ Статус", callback_data="panel:health"),
-         InlineKeyboardButton("✦ ИИ", url=f"https://t.me/{username}?start=ai")],
-        [InlineKeyboardButton("⟳ Обновить", callback_data="panel:home")],
+        [InlineKeyboardButton("⚔️ Матчи", callback_data="panel:ratingmatches:all:ranked:0"), InlineKeyboardButton("📊 Статистика", callback_data="panel:ratingstats:all:ranked:0")],
+        [InlineKeyboardButton("🏆 Рейтинг", callback_data="panel:rating"), InlineKeyboardButton("🦸 Герои", callback_data="panel:ratingheroes")],
+        [InlineKeyboardButton("🟢 Сейчас", callback_data="panel:activity"), InlineKeyboardButton("✦ Помощник", url=f"https://t.me/{username}?start=ai")],
+        [InlineKeyboardButton("⌂ Главная / обновить", callback_data="panel:home"), InlineKeyboardButton("❔ Помощь", callback_data="panel:help")],
     ])
 
 
 def panel_home_text():
-    current = render_activity_summary(current_activity_snapshot()) or "Нет подтверждённой активности."
-    return ("<b>✦ PETEK TRACKER 9.6</b>\n<i>DEADLOCK INTELLIGENCE</i>\n\n"
-            + html.escape(current[:350]) + "\n\nМатчи, Ranked, аналитика и прожарки — в приложении. "
-            "ИИ также доступен через личный диалог.\n")
+    current = render_activity_summary(current_activity_snapshot()) or "Сейчас нет подтверждённой игровой активности."
+    return ("<b>✦ PETEK TRACKER</b>\n<i>Вся игра Петька. Без прикрас.</i>\n\n"
+            + html.escape(current[:350]) + "\n\n"
+            "⚔️ Матчи и результаты · 📊 Статистика\n🏆 Рейтинг и герои · ✦ Игровой помощник\n\n"
+            "Выбери раздел ниже. Сайт доступен всем без регистрации.")
 
 
 def panel_image_for(action):
@@ -5713,7 +5728,7 @@ async def cmd_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.exception("Критическая ошибка /panel в чате %s", getattr(update.effective_chat, "id", "?"))
         if update.effective_message:
             try:
-                await update.effective_message.reply_text("Не удалось обновить панель. Подробности записаны в Railway Logs.")
+                await update.effective_message.reply_text("Не удалось открыть меню. Попробуй /start ещё раз.")
             except Exception:
                 log.exception("Не удалось сообщить об ошибке /panel")
 
@@ -5996,7 +6011,7 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 text = proxy.text or "<b>Пока нет данных для этого раздела.</b>"
             except Exception:
                 log.exception("Ошибка раздела панели '%s'", action)
-                text = "<b>Раздел временно недоступен.</b> Ошибка записана в Railway Logs. Нажми «Обзор» или повтори попытку."
+                text = "<b>Раздел временно недоступен.</b> Вернись на главную или повтори попытку."
     target = panel_image_for(action if action in PANEL_IMAGES else "home")
     caption = panel_caption(text)
     try:
@@ -6073,10 +6088,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         import miniapp
         await miniapp.command(update, context)
         return
-    # /start must reply even when the pinned panel is unchanged.
-    await update.effective_message.reply_text(
-        "<b>✦ PETEK TRACKER</b>\n\nСледи за играми Петька, смотри статистику и спрашивай ИИ.\nСайт доступен без регистрации.",
-        parse_mode="HTML", reply_markup=panel_keyboard())
+    await cmd_panel(update, context)
     if context.args and context.args[0].lower() == "ai" and update.effective_chat and update.effective_chat.type == "private":
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
@@ -7345,7 +7357,10 @@ async def post_init(app: Application):
     try:
         commands = [
             BotCommand("start", "Открыть главное меню"),
-            BotCommand("miniapp", "Открыть Tracker Mini App"),
+            BotCommand("miniapp", "Открыть приложение"),
+            BotCommand("matches", "История матчей"),
+            BotCommand("stats", "Игровая статистика"),
+            BotCommand("help", "Как пользоваться"),
             BotCommand("site", "Открыть сайт трекера"),
             BotCommand("status", "Что сейчас происходит"),
             BotCommand("ai", "Задать вопрос ИИ"),

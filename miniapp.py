@@ -65,7 +65,7 @@ async def command(update, context):
     if not context.application.bot_data.get('miniapp_runner'):
         await update.effective_message.reply_text('Веб-сервер Mini App не запущен. Проверь Deploy Logs Railway.'); return
     if update.effective_chat.type=='private':
-        await update.effective_message.reply_text('🟣 PETEK TRACKER 9.6',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))],[InlineKeyboardButton('🌐 Открыть сайт',url=website_url())]]))
+        await update.effective_message.reply_text('🟣 PETEK TRACKER 10.0',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть Mini App',web_app=WebAppInfo(address))],[InlineKeyboardButton('🌐 Открыть сайт',url=website_url())]]))
     else:
         me=await context.bot.get_me()
         await update.effective_message.reply_text('Открой PETEK TRACKER:',reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть',url=main_link(me.username))],[InlineKeyboardButton('🌐 Открыть сайт',url=website_url())]]))
@@ -86,7 +86,8 @@ def dashboard(b, mode, days, page=0):
     where,args=mode_stats.condition(mode)
     with b.connect_db() as c:
         mode_stats.ensure(c); mode_stats.restore(c); counts=mode_stats.coverage(c); c.row_factory=__import__('sqlite3').Row
-        rows=[dict(r) for r in c.execute('SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth FROM matches WHERE '+where+' AND (start_time+COALESCE(duration,0))>=? ORDER BY start_time DESC,match_id DESC',(*args,int(time.time())-days*86400 if days else 0))]
+        lifetime=[dict(r) for r in c.execute('SELECT match_id,start_time,outcome,duration,kills FROM matches')] 
+        rows=[dict(r) for r in c.execute('SELECT match_id,start_time,outcome,kills,deaths,assists,hero_id,duration,net_worth,COALESCE((SELECT mode FROM match_modes_verified v WHERE v.match_id=matches.match_id),\'unknown\') AS mode FROM matches WHERE '+where+' AND (start_time+COALESCE(duration,0))>=? ORDER BY start_time DESC,match_id DESC',(*args,int(time.time())-days*86400 if days else 0))]
         page=min(page,max(0,(len(rows)-1)//50))
         for r in rows[page*50:(page+1)*50]:
             r['hero']=b.hero_name(r['hero_id']); r['end_time']=r['start_time']+r['duration'] if r['duration'] and r['duration']>0 else None
@@ -106,7 +107,8 @@ def dashboard(b, mode, days, page=0):
     for r in rows:
         if r['outcome']!=outcome or outcome not in (1,2): break
         streak+=1
-    return dict(coverage=counts,stats=summary(rows),matches=rows[page*50:(page+1)*50],page=page,pages=max(1,(len(rows)+49)//50),heroes=sorted(heroes,key=lambda x:-x['games']),daily=[dict(day=k,**summary(v)) for k,v in sorted(daily.items())],profile=profile,ranks=ranks,streak=streak,streak_outcome=outcome,records={k:max((r[k] for r in rows if r[k] is not None),default=None) for k in ('kills','deaths','assists','net_worth')},activity=b.current_activity_snapshot(),account=str(b.ACCOUNT_ID))
+    from progression import calculate
+    return dict(progress=calculate(lifetime),coverage=counts,stats=summary(rows),matches=rows[page*50:(page+1)*50],page=page,pages=max(1,(len(rows)+49)//50),heroes=sorted(heroes,key=lambda x:-x['games']),daily=[dict(day=k,**summary(v)) for k,v in sorted(daily.items())],profile=profile,ranks=ranks,streak=streak,streak_outcome=outcome,records={k:max((r[k] for r in rows if r[k] is not None),default=None) for k in ('kills','deaths','assists','net_worth')},activity=b.current_activity_snapshot(),account=str(b.ACCOUNT_ID))
 
 def match_context(b, mid):
     with b.connect_db() as c:

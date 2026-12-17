@@ -16,6 +16,6 @@ with sync_playwright() as p:
             if '/api/dashboard' in path: return r.fulfill(status=503,json={'error':'test offline'})
             if '/static/' in path: return r.fulfill(path=root/path.rsplit('/',1)[1])
             return r.fulfill(path=root/'index.html',content_type='text/html')
-        page.route('**/*',route);page.goto('http://127.0.0.1:8765/web');page.locator('nav [data-tab=ai]').click();page.locator('.chat-form input').fill('Проверка');page.locator('.chat-form button').click();page.locator('.assistant-message strong').wait_for();assert requests[0]['text']=='Проверка';assert page.locator('#messages img').count()==0;assert not errors,errors;page.locator('[data-prompt]').first.click();page.wait_for_function("document.querySelectorAll('.assistant-message').length===2");assert len(requests)==2;page.close()
+        page.route('**/*',route);page.goto('http://127.0.0.1:8765/web');page.locator('nav [data-tab=ai]').click();page.locator('.chat-form textarea').fill('Проверка');page.locator('.chat-form textarea').press('Enter');page.locator('.assistant-message strong').wait_for();assert requests[0]['text']=='Проверка';assert page.locator('#messages img').count()==0;assert not errors,errors;page.locator('[data-prompt]').first.click();page.wait_for_function("document.querySelectorAll('.assistant-message').length===2");assert len(requests)==2;page.close()
     browser.close()
 print('Browser chat: desktop + Telegram simulation passed')
